@@ -70,10 +70,17 @@ function openRecords(filename, publish, now = Date.now) {
   const setRating = db.prepare(`INSERT INTO ladder VALUES (?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, rating = excluded.rating`);
   const top = db.prepare('SELECT user_id, username, rating FROM ladder ORDER BY rating DESC, user_id LIMIT 100');
-  const reads = db.prepare(`SELECT match_id AS id, f.mode, difficulty, h.ts, side AS selfIdx, winner, outcome, plies, actions,
+  const historyRows = `SELECT match_id AS id, f.mode, difficulty, h.ts, side AS selfIdx, winner, outcome, plies, actions,
       rating_delta AS ratingDelta, finish_reason AS finishReason, CASE side WHEN 0 THEN area0 ELSE area1 END AS selfArea,
       CASE side WHEN 0 THEN area1 ELSE area0 END AS opponentArea
-    FROM history h JOIN finished f ON h.match_id = f.id WHERE user_id = ? AND h.mode = ? ORDER BY h.ts DESC, h.match_id DESC LIMIT 20`);
+    FROM history h JOIN finished f ON h.match_id = f.id WHERE user_id = ? AND h.mode = ?`;
+  const newestFirst = ' ORDER BY h.ts DESC, h.match_id DESC';
+  const reads = db.prepare(historyRows + newestFirst + ' LIMIT 20');
+  const replayRows = db.prepare(historyRows + ' AND actions IS NOT NULL' + newestFirst + ' LIMIT 3');
+  const serialize = ({ actions, winner, ...row }) => ({
+    ...row, winner: winner === 'draw' ? winner : Number(winner),
+    ...(actions ? { blob: compactReplay(JSON.parse(actions)) } : {})
+  });
   const rating = userId => getRating.get(userId)?.rating ?? INITIAL_RATING;
   let ladderSnapshot = null;
   let ladderExpires = 0;
@@ -110,7 +117,7 @@ function openRecords(filename, publish, now = Date.now) {
       const payload = { matchId: id, season: 'alltime', players: [] };
       const before = rated ? people.map(p => rating(p.userId)) : [];
       const delta = rated ? eloDelta(before[0], before[1], winner === 'draw' ? 0.5 : Number(winner === people[0].side)) : 0;
-      const moves = finishReason ? null : JSON.stringify(actions);
+      const moves = actions.length ? JSON.stringify(actions) : null;
       for (const [i, { userId, side, username }] of people.entries()) {
         const outcome = winner === 'draw' ? 'draw' : winner === side ? 'win' : 'loss';
         const ratingDelta = rated && delta ? (i ? -delta : delta) : 0;
@@ -130,11 +137,11 @@ function openRecords(filename, publish, now = Date.now) {
   function profile(userId) {
     return Object.fromEntries(MODES.map(mode => {
       const totals = totalsFor(userId, mode);
-      const recent = reads.all(userId, mode).map(({ actions, winner, ...row }) => ({
-        ...row, winner: winner === 'draw' ? winner : Number(winner),
-        ...(actions ? { blob: compactReplay(JSON.parse(actions)) } : {})
-      }));
-      return [mode, { totals, ...areaStats.get(userId, mode), recent }];
+      const recent = reads.all(userId, mode).map(serialize);
+      const recentIds = new Set(recent.filter(row => row.blob).map(row => row.id));
+      const olderReplays = recentIds.size < 3
+        ? replayRows.all(userId, mode).filter(row => !recentIds.has(row.id)).map(serialize) : [];
+      return [mode, { totals, ...areaStats.get(userId, mode), recent, olderReplays }];
     }));
   }
   let sending = false;

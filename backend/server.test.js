@@ -355,6 +355,11 @@ test('authenticated queue, reconnect and resignation settle a single ranked matc
   await back.next('resumed');
   assert.equal((await back.next('sync')).matchId, init.matchId);
   assert.equal((await a.next('sync')).ready, true);
+  const first = E.newGame();
+  const starter = init.state.hostBlue ? back : a;
+  starter.send({ type: 'play', matchId: init.matchId, ply: 0, action: E.legalActions(first, 0)[0] });
+  assert.equal((await a.next('sync')).ply, 1);
+  assert.equal((await back.next('sync')).ply, 1);
   back.send({ type: 'leave' });
   const done = await a.next('sync');
   assert.equal(done.finishReason, 'resign');
@@ -368,13 +373,33 @@ test('authenticated queue, reconnect and resignation settle a single ranked matc
   assert.equal(profile.modes.p2p.recent[0].ratingDelta, 16);
   assert.equal(profile.modes.p2p.recent[0].selfArea, 48);
   assert.equal(profile.modes.p2p.recent[0].opponentArea, 1);
+  assert.equal(profile.modes.p2p.recent[0].blob.n, 2);
   const lost = await (await fetch(base + '/auth/records', { headers: { Cookie: cookieB } })).json();
   assert.equal(lost.averageAreaDiff, -47);
   assert.equal(lost.modes.p2p.recent[0].selfArea, 1);
   assert.equal(lost.modes.p2p.recent[0].opponentArea, 48);
+  assert.deepEqual(lost.modes.p2p.recent[0].blob, profile.modes.p2p.recent[0].blob);
   const { players } = await (await fetch(base + '/auth/leaderboard')).json();
   assert.deepEqual(players.map(p => [p.username, p.rating, p.games, p.wins]), [['Jade', 1216, 1, 1], ['Pine', 1184, 1, 0]]);
   assert.ok(players.every(p => !('userId' in p)));
+});
+
+test('stored online replays may outlive the twenty-row recent list', () => {
+  let time = 0;
+  const records = openRecords(':memory:', null, () => ++time);
+  try {
+    const { actions, end } = sampleMatch();
+    const entry = { mode: 'p2p', verification: 'server', players: [{ userId: 'player', side: 0 }], end, actions };
+    for (let i = 1; i <= 4; i++) records.save({ ...entry, id: 'played-' + i });
+    for (let i = 1; i <= 20; i++) {
+      records.save({ ...entry, id: 'no-moves-' + i, end: { winner: 1 }, actions: [], finishReason: 'resign' });
+    }
+    const { recent, olderReplays } = records.profile('player').p2p;
+    assert.equal(recent.length, 20);
+    assert.ok(recent.every(row => !row.blob));
+    assert.deepEqual(olderReplays.map(row => row.id), ['played-4', 'played-3', 'played-2']);
+    assert.ok(olderReplays.every(row => row.blob.n === actions.length + 1));
+  } finally { records.close(); }
 });
 
 test('top 100 and area averages use all results, not just the recent list', () => {

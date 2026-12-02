@@ -369,6 +369,9 @@
         .online-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,240px),1fr)); gap: 14px; }
         .online-options .profile-section { display: grid; align-content: start; gap: 12px; }
         .online-note { color: var(--gold-light); font-size: 13px; margin: 0; min-height: 1.5em; }
+        .online-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+        .online-tools button:disabled { opacity: .55; cursor: not-allowed; }
+        .game-container[data-view="game"][data-online-replay] :is(.info-panel,#bottomBar,.table-note) { display: none; }
         .room-join { display: flex; flex-wrap: wrap; gap: 8px; }
         .room-join input { flex: 1; min-width: 100px; }
         .ladder-table-wrap { overflow-x: auto; }
@@ -474,6 +477,10 @@
                 <form id="joinRoomForm" class="room-join"><input type="text" id="roomCodeInput" placeholder="房间码" maxlength="5" aria-label="房间码" autocomplete="off" spellcheck="false">
                     <button id="joinRoomBtn" class="siege-action">加入房间</button></form>
             </section>
+        </div>
+        <div class="online-tools" aria-label="联机工具">
+            <button type="button" class="siege-action" id="onlineReplayBtn">复盘分析</button>
+            <button type="button" class="siege-action" id="onlineAboutBtn">关于作者</button>
         </div>
         <p id="onlineStatus" class="online-note" role="status"></p>
     </section>
@@ -2316,7 +2323,7 @@ self.onmessage = function(e) {
         stepDisplay.textContent = game.stepRemaining;
         turnCounter.textContent = '回合 ' + game.turnCount;
         const p = game.currentPlayer;
-        if (analyzeBtn) analyzeBtn.hidden = liveRanked();
+        if (analyzeBtn) analyzeBtn.hidden = liveOnline();
         if (analyzeBtn && !replay.active) {
             analyzeBtn.style.display = '';
         }
@@ -2965,8 +2972,10 @@ self.onmessage = function(e) {
         }));
     }
     function loadReplayStore() {
-        if (player.kind === 'account') return Object.fromEntries(RECORD_MODES.map(key =>
-            [key, accountRecords?.[key]?.recent.filter(rec => rec.blob) || []]));
+        if (player.kind === 'account') return Object.fromEntries(RECORD_MODES.map(key => {
+            const mode = accountRecords?.[key];
+            return [key, [...(mode?.recent.filter(rec => rec.blob) ?? []), ...(mode?.olderReplays ?? [])]];
+        }));
         return splitLocalRecords(readLocal(LS_REPLAY_KEY, {}), REPLAY_KEEP);
     }
     function loadGuestHistory() {
@@ -3233,7 +3242,7 @@ self.onmessage = function(e) {
             { row: f.state.players[0].row, col: f.state.players[0].col, regionSize: 0 },
             { row: f.state.players[1].row, col: f.state.players[1].col, regionSize: 0 }
         ];
-        const [s0, s1, sep] = computeRegions();     // 读的是刚写回去的 game，用来还原终局面积
+        const [s0, s1] = f.state.finishReason ? f.state.players.map(p => p.regionSize) : computeRegions();
         game.players[0].regionSize = s0;
         game.players[1].regionSize = s1;
         game.currentPlayer = f.state.currentPlayer;
@@ -3259,9 +3268,14 @@ self.onmessage = function(e) {
     }
 
     // 终局那一帧的裁决：双方各自面积 + 胜负。面积在 applyReplayFrame 里已按这一帧的墙算好，直接读，别再 BFS
-    function rpEndText() {
+    function rpEndText(f) {
         const s0 = game.players[0].regionSize, s1 = game.players[1].regionSize;
         const w = game.winner;
+        if (f?.state.finishReason) {
+            const label = { resign: '认输', timeout: '超时', disconnect: '断线' }[f.state.finishReason];
+            const area = s0 == null || s1 == null ? '' : ' · 区域 ' + (w === 0 ? s0 : s1) + ' vs ' + (w === 0 ? s1 : s0);
+            return (w === 0 ? '红方' : '蓝方') + '获胜 · ' + label + area;
+        }
         if (w === 'draw' || w === null || w === undefined) return '平局 · 区域 ' + s0 + ' vs ' + s1;
         return (w === 0 ? '红方' : '蓝方') + '获胜 · 区域 ' + (w === 0 ? s0 : s1) + ' vs ' + (w === 0 ? s1 : s0);
     }
@@ -3270,7 +3284,7 @@ self.onmessage = function(e) {
         const s = replay.sim, f = tapeFrame(replay.idx);
         if (f && f.state.gameOver) {          // 终局那一帧（真的或模拟的）优先报裁决，别再说"某某行棋"
             // 状态行是个定宽胶囊，后缀的按键提示会被省略号吃掉——裁决才是这一帧要说的正事
-            return (f.sim ? '🕹 模拟终局 · ' : '🔍 复盘终局 · ') + rpEndText();
+            return (f.sim ? '🕹 模拟终局 · ' : '🔍 复盘终局 · ') + rpEndText(f);
         }
         if (!s.on) return '🔍 复盘第 ' + (replay.idx + 1) + ' 手 · 操作键已停用（Esc 退出）';
         const who = f ? (f.state.currentPlayer === 0 ? '红方' : '蓝方') : '';
@@ -3360,6 +3374,14 @@ self.onmessage = function(e) {
             if (rec.difficulty) aiDifficulty = rec.difficulty;   // 模型口径随这局的难度切换
             if (typeof rec.selfIdx === 'number') replay.selfIdx = rec.selfIdx;
             frames = blobToFrames(rec.blob);
+            if (rec.finishReason && frames.length) {
+                const state = frames[frames.length - 1].state;
+                state.gameOver = true;
+                state.winner = rec.winner;
+                state.finishReason = rec.finishReason;
+                state.players[rec.selfIdx].regionSize = rec.selfArea;
+                state.players[1 - rec.selfIdx].regionSize = rec.opponentArea;
+            }
         }
         if (frames.length < 2) return;
         replay.frames = frames;
@@ -3376,11 +3398,14 @@ self.onmessage = function(e) {
 
     // 「复盘分析」唯一入口：默认看本模式最新一局存档；没有存档时才退回当局内存态
     function enterReplay() {
-        if (replay.active || game.aiThinking) return;
+        if (replay.active || game.aiThinking || liveOnline()) return;
+        const storedOnly = game.mode === 'p2p';
         recordReplayFrame();
         const list = loadReplayStore()[getStatsKey()] || [];
-        if (!list.length && replay.frames.length < 2) {
-            statusMessage.textContent = '⚠ 本模式还没有可复盘的对局（下完一局自动存，滚动留最近 3 局）';
+        if (!list.length && (storedOnly || replay.frames.length < 2)) {
+            const message = '还没有可复盘的对局。';
+            if (game.mode === 'p2p') onlineNotice(recordsProblem ? '暂时无法读取账号棋谱，请稍后重试。' : message);
+            else statusMessage.textContent = message;
             return;
         }
         replay.saved = captureLiveGame();                 // 正在下的这盘收好，退出复盘还原
@@ -3393,6 +3418,7 @@ self.onmessage = function(e) {
         replay.sugs = new Array(replay.frames.length).fill(null);   // 方案 A：前三选按帧缓存，翻回旧帧不再重算
         replay.selfIdx = computeSelfIdx();
         showReplayChrome();
+        if (storedOnly && !wsRoomCode) renderScreen(true);
         renderGameSelector();
         if (list.length) {
             switchStoredReplay(0);                        // 默认最新一局
@@ -3421,11 +3447,12 @@ self.onmessage = function(e) {
             if ('aiDifficulty' in s) aiDifficulty = s.aiDifficulty;   // 复盘里换过难度口径（看历史局），退出还原
         }
         // 换看历史局时 replay.frames 被存档顶替过：退回当局内存态，别把存档帧留在真实历史里
-        if (replay.liveFrames && replay.liveFrames.length) replay.frames = replay.liveFrames;
+        if (replay.liveFrames) replay.frames = replay.liveFrames;
         replay.liveFrames = null; replay.showLive = false; replay.storeIndex = -1;
         hideReplayUI();
         updateUI();
         drawBoard();
+        if (game.mode === 'p2p' && !wsRoomCode) renderScreen(true);
         // 复盘期间拒收过对端同步，退出时把权威局面重新广播一次
         // Leaving replay never writes a historical board back to the room.
     }
@@ -3455,6 +3482,11 @@ self.onmessage = function(e) {
     function termValue(st) {
         const w = st.winner;
         const solved = (w === 0 || w === 1) ? (w === st.currentPlayer ? 1 : -1) : 0;
+        if (st.finishReason) {
+            const self = st.players[st.currentPlayer].regionSize;
+            const other = st.players[1 - st.currentPlayer].regionSize;
+            return { solved, over: true, rc: self == null || other == null ? null : self - other };
+        }
         return { solved, over: true, rc: rpAreaDiff(st) };
     }
 
@@ -3719,7 +3751,7 @@ self.onmessage = function(e) {
         if (lgWrSwatch) lgWrSwatch.style.borderTopColor = RP_COLORS[replay.selfIdx];
         // 终局这一行给裁决（双方面积 + 胜负）而不是给最后一手 —— 那一手在盘上看得见，读数行只有两行高
         rpActual.textContent = (hyp ? (f.state.gameOver ? '模拟终局：' : '模拟着法：') : '本局实际：') +
-            (f && f.state.gameOver ? rpEndText() : fmtMove(f && f.move));
+            (f && f.state.gameOver ? rpEndText(f) : fmtMove(f && f.move));
         [rpSugHead, rpActual, rpNext].forEach(el => { el.title = el.textContent || ''; });
         rpViewRed.classList.toggle('best', replay.selfIdx === 0);
         rpViewBlue.classList.toggle('best', replay.selfIdx === 1);
@@ -3879,7 +3911,10 @@ self.onmessage = function(e) {
         ctx.fillText('①②③④⑤'[i], c * CELL_SIZE + 13, r * CELL_SIZE + 17);
     }
 
-    if (analyzeBtn) analyzeBtn.addEventListener('click', () => { if (!liveRanked()) enterReplay(); });
+    if (analyzeBtn) analyzeBtn.addEventListener('click', () => {
+        if (game.mode === 'p2p') void openOnlineReplay();
+        else enterReplay();
+    });
     if (rpPrev) rpPrev.addEventListener('click', stepPrev);
     if (rpNext) rpNext.addEventListener('click', stepNext);
     if (rpFirst) rpFirst.addEventListener('click', () => gotoFrame(0));
@@ -4032,17 +4067,33 @@ self.onmessage = function(e) {
     }
 
     // ---- WebSocket 联机 ----
-    let onlineQueued = false, connectAction = null, roomReady = false, roomRanked = false;
+    let onlineQueued = false, connectAction = null, roomReady = false, roomRanked = false, roomEnded = false;
+    let loadingOnlineReplay = false;
     let roomQuick = false, opponentName = null, roomDeadline = null, roomFinish = null, reconnectTimer = null;
     let roomDelta = null;
     const onlineStatus = document.getElementById('onlineStatus');
     const quickMatchBtn = document.getElementById('quickMatchBtn');
     const cancelMatchBtn = document.getElementById('cancelMatchBtn');
     const leaveRoomBtn = document.getElementById('leaveRoomBtn');
+    const onlineReplayBtn = document.getElementById('onlineReplayBtn');
     function onlineNotice(message) {
         (wsRoomCode ? p2pStatus : onlineStatus).textContent = message;
     }
-    function liveRanked() { return game.mode === 'p2p' && wsRoomCode && roomRanked && !game.gameOver; }
+    function liveOnline() { return game.mode === 'p2p' && wsRoomCode && !roomEnded; }
+    function liveRanked() { return liveOnline() && roomRanked; }
+    async function openOnlineReplay() {
+        if (loadingOnlineReplay || liveOnline() || onlineQueued) return;
+        const viewAtClick = app.dataset.view, hashAtClick = location.hash;
+        if (player?.kind === 'account') {
+            loadingOnlineReplay = true;
+            renderQueue();
+            try { await refreshRecords(); }
+            finally { loadingOnlineReplay = false; renderQueue(); }
+        }
+        if (game.mode === 'p2p' && app.dataset.view === viewAtClick && location.hash === hashAtClick
+            && !onlineQueued && !liveOnline()) enterReplay();
+    }
+    onlineReplayBtn.addEventListener('click', openOnlineReplay);
     const activeRoomKey = 'siege.liveRoom';
     function rememberRoom(code) {
         try {
@@ -4060,6 +4111,7 @@ self.onmessage = function(e) {
         quickMatchBtn.disabled = player?.kind !== 'account' || onlineQueued;
         cancelMatchBtn.hidden = !onlineQueued;
         createRoomBtn.disabled = joinRoomBtn.disabled = onlineQueued;
+        onlineReplayBtn.disabled = onlineQueued || loadingOnlineReplay;
     }
     function wsConnect(action) {
         if (ws?.readyState === WebSocket.OPEN) { wsSend(action); return; }
@@ -4084,7 +4136,7 @@ self.onmessage = function(e) {
             onlineQueued = false;
             connectAction = null;
             renderQueue();
-            if (wsRoomCode && roomRanked && !game.gameOver) {
+            if (liveRanked()) {
                 onlineNotice('连接中断，正在尝试恢复…');
                 retryRoom();
             } else {
@@ -4203,7 +4255,7 @@ self.onmessage = function(e) {
         if (replay.active && game.mode === 'p2p') exitReplay();
         wsRoomCode = roomMatch = opponentName = roomDeadline = roomFinish = roomDelta = null;
         wsPlayerIndex = null;
-        onlineQueued = roomReady = roomRanked = roomQuick = waitingPlay = hostBlue = false;
+        onlineQueued = roomReady = roomRanked = roomEnded = roomQuick = waitingPlay = hostBlue = false;
         renderQueue();
         renderScreen();
     }
@@ -4250,16 +4302,17 @@ self.onmessage = function(e) {
             roomPly = msg.ply;
             roomReady = msg.ready;
             roomRanked = msg.ranked;
+            roomEnded = !!msg.state.gameOver;
             roomDeadline = msg.deadline;
             roomFinish = msg.finishReason ?? null;
             roomDelta = msg.ratingChanges?.[msg.state.hostBlue ? 1 - wsPlayerIndex : wsPlayerIndex] ?? null;
             applyNetworkState(msg.state);
             if (msg.state.gameOver) rememberRoom(null);
-            const summary = game.gameOver ? '对局已结束'
+            const summary = roomEnded ? '对局已结束'
                 : roomReady ? mySideText() + (roomRanked ? ' · 天梯对局' : ' · 不计天梯')
                 : opponentName ? '对手断线，等待重连…' : '等待好友加入…';
             onlineNotice(summary);
-            leaveRoomBtn.textContent = roomRanked && !game.gameOver ? '认输并退出' : '返回联机大厅';
+            leaveRoomBtn.textContent = liveRanked() ? '认输并退出' : '返回联机大厅';
             renderClock();
         } else if (msg.type === 'room_closed') {
             const result = roomMatch && game.gameOver ? statusMessage.textContent + ' · ' : '';
@@ -4506,7 +4559,7 @@ self.onmessage = function(e) {
 
     function selectMode(mode) {
         if (mode === game.mode) return true;
-        if (game.mode === 'p2p' && wsRoomCode && roomRanked && !game.gameOver) {
+        if (liveRanked()) {
             onlineNotice('请先完成对局，或使用「认输并退出」。');
             return false;
         }
@@ -4566,7 +4619,7 @@ self.onmessage = function(e) {
         } catch { onlineNotice('请手动复制房间码：' + wsRoomCode); }
     });
     leaveRoomBtn.addEventListener('click', () => {
-        if (roomRanked && !game.gameOver && !confirm('退出将按认输结算天梯分，确定退出？')) return;
+        if (liveRanked() && !confirm('退出将按认输结算天梯分，确定退出？')) return;
         if (!wsSend({ type: 'leave' })) {
             connectAction = null;
             if (ws) { const socket = ws; ws = null; socket.close(); }
@@ -4578,9 +4631,11 @@ self.onmessage = function(e) {
     const aboutOverlay = document.getElementById('aboutOverlay');
     const closeAboutBtn = document.getElementById('closeAboutBtn');
 
-    aboutBtn.onclick = () => {
+    function showAbout() {
         aboutOverlay.style.display = 'flex';
-    };
+    }
+    aboutBtn.addEventListener('click', showAbout);
+    document.getElementById('onlineAboutBtn').addEventListener('click', showAbout);
 
     closeAboutBtn.onclick = () => {
         aboutOverlay.style.display = 'none';
@@ -4811,7 +4866,9 @@ self.onmessage = function(e) {
         const account = player?.kind === 'account';
         const profile = account && location.hash === '#profile' && !liveRanked();
         const leaderboard = location.hash === '#leaderboard' && !liveRanked();
-        const online = !!player && game.mode === 'p2p' && !wsRoomCode && !profile && !leaderboard;
+        const onlineReplay = replay.active && game.mode === 'p2p' && !wsRoomCode;
+        const online = !!player && game.mode === 'p2p' && !wsRoomCode && !onlineReplay && !profile && !leaderboard;
+        app.toggleAttribute('data-online-replay', onlineReplay);
         app.dataset.view = leaderboard ? 'leaderboard' : player ? (profile ? 'profile' : online ? 'online' : 'game') : 'lobby';
         document.title = leaderboard ? '天梯排行榜 · 围城' : profile ? '个人主页 · 围城' : online ? '联机大厅 · 围城' : '围城 · SIEGE';
         document.getElementById('entryPanel').hidden = !!player || leaderboard;
@@ -4884,6 +4941,7 @@ self.onmessage = function(e) {
         }
     });
     window.addEventListener('hashchange', () => {
+        if (replay.active && ['#leaderboard', '#profile'].includes(location.hash)) exitReplay();
         if (player && location.hash === '#online') selectMode('p2p');
         if (liveRanked() && ['#leaderboard', '#profile'].includes(location.hash)) {
             history.replaceState(null, '', '#online');
