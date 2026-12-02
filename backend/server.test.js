@@ -4,13 +4,15 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const WebSocket = require('ws');
 const { createHash } = require('node:crypto');
+const { E, replay } = require('./matches');
+const { openRecords } = require('./records');
 const { createAuth } = require('./auth');
 
 test('same-origin guest clients create, join and sync a room', { timeout: 10000 }, async t => {
   const origin = 'http://localhost:8090';
   const child = spawn(process.execPath, ['server.js'], {
     cwd: __dirname,
-    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', PUBLIC_ORIGIN: origin, XUANTIAN_CLIENT_SECRET: '' },
+    env: { ...process.env, SIEGE_DB_FILE: ':memory:', HOST: '127.0.0.1', PORT: '0', PUBLIC_ORIGIN: origin, XUANTIAN_CLIENT_SECRET: '' },
     stdio: ['ignore', 'inherit', 'inherit', 'ipc']
   });
   t.after(() => child.kill());
@@ -26,18 +28,51 @@ test('same-origin guest clients create, join and sync a room', { timeout: 10000 
   const a = new WebSocket(wsURL, { origin }), b = new WebSocket(wsURL, { origin });
   t.after(() => { a.terminate(); b.terminate(); });
   await Promise.all([once(a, 'open'), once(b, 'open')]);
-  const receive = async ws => JSON.parse((await once(ws, 'message'))[0]);
-  const made = receive(a);
-  a.send(JSON.stringify({ type: 'create' }));
-  const { roomCode } = await made;
+  function messages(ws) {
+    const queue = [], waiters = [];
+    ws.on('message', raw => {
+      const msg = JSON.parse(raw);
+      const waiter = waiters.shift();
+      if (waiter) waiter(msg); else queue.push(msg);
+    });
+    return async type => {
+      for (;;) {
+        const msg = queue.shift() || await new Promise(resolve => waiters.push(resolve));
+        if (msg.type === type) return msg;
+      }
+    };
+  }
+  const pa = messages(a), pb = messages(b);
+  const post = (ws, data) => ws.send(JSON.stringify(data));
+  post(a, { type: 'create' });
+  const { roomCode } = await pa('created');
   assert.match(roomCode, /^[A-Z0-9]{5}$/);
-  const welcoming = receive(a), joined = receive(b);
-  b.send(JSON.stringify({ type: 'join', roomCode }));
-  assert.equal((await joined).type, 'joined');
-  assert.equal((await welcoming).type, 'opponent_joined');
-  const synced = receive(b);
-  a.send(JSON.stringify({ type: 'sync', state: { turnCount: 1 } }));
-  assert.deepEqual((await synced).state, { turnCount: 1 });
+  const { matchId } = await pa('sync');
+  post(b, { type: 'join', roomCode });
+  await pb('joined');
+  await pa('opponent_joined');
+  await pb('sync');
+  post(b, { type: 'play', matchId, ply: 0, action: 168 }); // wrong turn
+  post(a, { type: 'sync', matchId, ply: 0, state: { turnCount: 900, gameOver: true } });
+  post(a, { type: 'play', matchId, ply: 0, action: -1 });
+  assert.equal((await pa('sync')).state.gameOver, false);
+  await pa('error');
+  const st = E.newGame();
+  let end;
+  for (let ply = 0; !end; ply++) {
+    const side = st.currentPlayer;
+    const action = E.legalActions(st, side)[0];
+    assert.ok(Number.isInteger(action));
+    post(side === 0 ? a : b, { type: 'play', matchId, ply, action });
+    E.applyAction(st, side, action);
+    end = E.terminalInfo(st);
+    const [host, guest] = await Promise.all([pa('sync'), pb('sync')]);
+    assert.deepEqual(host, guest);
+    assert.equal(host.ply, ply + 1);
+    assert.equal(host.state.winner, end?.winner ?? null);
+  }
+  const response = await fetch('http://127.0.0.1:' + port + '/auth/records');
+  assert.equal(response.status, 401);
 });
 
 test('SSO exchanges a browser-bound code once, refreshes serially and revokes on logout', async () => {
@@ -114,4 +149,52 @@ test('registration starts a browser-bound authorization flow at the main site', 
   assert.equal(continuation.searchParams.get('code_challenge_method'), 'S256');
   assert.match(continuation.searchParams.get('code_challenge'), /^[\w-]{43}$/);
   assert.ok(headers['Set-Cookie'].startsWith('__Host-siege-login-' + continuation.searchParams.get('state') + '=1;'));
+});
+
+
+test('account summaries keep 20 displayed results and three replays per mode; outbox retries', async t => {
+  const st = E.newGame(), actions = [];
+  let end;
+  while (!end) {
+    const action = E.legalActions(st, st.currentPlayer)[0];
+    actions.push(action);
+    E.applyAction(st, st.currentPlayer, action);
+    end = E.terminalInfo(st);
+  }
+  assert.deepEqual(replay(actions), end);
+  assert.equal(replay(actions.slice(0, -1)), null);
+  assert.equal(replay([...actions, 0]), null);
+  let now = 100000, fail = true;
+  const sent = [];
+  const records = openRecords(':memory:', async payload => {
+    if (fail) throw new Error('offline');
+    sent.push(payload);
+    return 201;
+  }, () => now);
+  t.after(() => records.close());
+  const base = { mode: 'pve', difficulty: 'expert', actions, winner: end.winner,
+    players: [{ userId: 'player', side: 0 }, { side: 1 }], verification: 'legal-replay' };
+  for (let i = 0; i < 22; i++) {
+    now++;
+    assert.equal(records.save({ ...base, id: 'ai:' + i }), true);
+  }
+  assert.equal(records.save({ ...base, id: 'ai:1' }), false);
+  assert.equal(records.save({ ...base, id: 'guest', players: [{ side: 1 }] }), false);
+  assert.equal(records.save({ ...base, id: 'online', mode: 'p2p', verification: 'server' }), true);
+  const profile = records.profile('player');
+  assert.equal(Object.values(profile.pve.totals).reduce((a, b) => a + b), 22);
+  assert.equal(profile.pve.recent.length, 20);
+  assert.equal(profile.pve.recent.filter(x => x.blob).length, 3);
+  assert.equal(profile.p2p.recent.length, 1);
+  assert.equal(records.profile('other').pve.recent.length, 0);
+  await records.flush();
+  assert.equal(sent.length, 0);
+  fail = false;
+  now += 10001;
+  await records.flush();
+  await records.flush();
+  await records.flush();
+  assert.equal(sent.length, 23);
+  assert.equal(new Set(sent.map(x => x.matchId)).size, 23);
+  assert.ok(sent.every(x => x.players.length === 1 && x.players[0].ratingDelta === 0));
 });

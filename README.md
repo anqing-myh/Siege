@@ -116,10 +116,18 @@ vi /etc/siege/siege.env
 systemctl restart siege.service
 ```
 
-把生成的密钥填入 `XUANTIAN_CLIENT_SECRET`，不提交 Git、不贴聊天。测试登录、退出和联机房间身份。围城不会上报战绩或天梯；主站首页游戏卡片也不会因登记客户端而自动出现。
+把生成的密钥填入 `XUANTIAN_CLIENT_SECRET`，不提交 Git、不贴聊天。测试登录、退出和联机房间身份。围城上报账号休闲战绩，不计天梯分；主站首页游戏卡片也不会因登记客户端而自动出现。
 
 ## 6. 可选：将来把模型迁到 OSS / CDN
 
 目前模型约 4.50 MB，从游戏站下载；WASM 约 14.85 MB，已由浏览器从固定版本的 jsDelivr 直下并校验哈希。无需重复配置 WASM 的 CDN。
 
 若想减少模型源站出口：在对象存储上传 ONNX，使用带版本的对象名；配置公开 HTTPS **只读**访问和 CORS，允许来自 `https://siege.xuantiangame.com` 的 GET/HEAD，启用长缓存。可在前面绑定自己的 CDN 域名；中国大陆节点以云厂商的备案及域名接入要求为准。然后将 `frontend/nn_worker.js` 的 `MODEL_URL` 改成新资源的绝对 HTTPS URL 后提交，以浏览器实测 CORS、模型加载和缓存。不要把 OSS 密钥放进前端，也不要用短期签名链接做静态公开模型 URL。确认 CDN 路径稳定后可关闭站内模型路由。本仓库不自动开通对象存储或 CDN。
+
+## 7. 围城战绩库与主站展示约定
+
+上线前在宝塔 root 终端运行 `install -d -m 0700 -o www -g www /var/lib/siege`，然后再推送触发部署。生产默认在 `/var/lib/siege/matches.sqlite` 自动初始化 SQLite；不用安装或启动数据库服务，也不改主站已有的账号库。自定义 `SIEGE_DB_FILE` 时请提前建立父目录并给服务用户写权限。数据库和 WAL 不进入仓库；用 SQLite 在线备份功能备份，不直接复制正在使用的单个数据库文件。
+
+围城按用户 ID 入库，通过已有 Siege 客户端密钥异步同步主站 `POST /api/game/siege/matches`。游客不入库；仅人机和联机，胜负按完整合法棋局计算。人机是在浏览器对战，重放只能证明走法合法，不能证明电脑实际走了这些棋；不用于天梯。联机使用服务器权威盘面。围城个人主页展示每模式最近 20 局，各保存最近 3 局完整棋谱；累计统计不会随列表滚动而减少。旧本地账号战绩不自动导入。
+
+给主站：上报 `season=alltime`、`ratingDelta=0`，`players[].details` 包含 `mode`（pve/p2p）、`difficulty`（专家/通玄代码或 null）、`playedAt`（Unix 毫秒）、`plies`、`side`、`verification`（legal-replay/server）。用主站数据库中本用户 Siege 的赛季结果，按 mode 分组汇总胜负平，再分别按 playedAt 取最近 20 条；查询只返回当前登录用户的数据。已有上报 API 无需改，主站需新增围城档案卡及近期数据查询，围城当前先显示 1200；主站现有普通游戏默认 1000，需给 siege/alltime 配置 1200 并照顾此前零分记录建出的 1000 档案。不要把上述休闲局纳入未来天梯评分。

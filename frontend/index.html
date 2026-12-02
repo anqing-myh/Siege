@@ -353,6 +353,7 @@
             border-radius: 10px; background: #d6b77d09; color: var(--gold-light);
             font: inherit; font-weight: 600; text-decoration: none; text-align: center;
         }
+        .siege-action[aria-pressed="true"] { border-color: var(--gold); background: #d6b77d24; }
         .siege-action:hover { background: #d6b77d22; border-color: #d6b77d8a; }
         .siege-action.primary { background: linear-gradient(135deg, #ead3a1, #bd9860); color: #24271e; }
         .siege-action.primary:hover { background: var(--gold-light); }
@@ -592,7 +593,12 @@
         </dl>
         <section class="profile-section" aria-labelledby="profileRecentTitle">
             <h3 id="profileRecentTitle">近期战绩</h3>
-            <p>每种玩法最多保留 3 局棋谱；本地双人按红方视角计入战绩。</p>
+            <p>人机和联机各显示最近 20 局，各保留最近 3 局完整棋谱。本地双人不记战绩。</p>
+            <div class="header-actions" style="justify-content:start;margin-top:12px">
+                <button class="siege-action" id="historyAI" type="button" aria-pressed="true">人机对战</button>
+                <button class="siege-action" id="historyOnline" type="button" aria-pressed="false">联机对战</button>
+            </div>
+            <p id="modeTotals" style="margin-top:8px"></p>
             <ul id="recentMatches" class="recent-matches"></ul>
             <p id="profileEmpty" hidden>还没有已完成的对局。返回棋桌开始第一局吧。</p>
         </section>
@@ -619,6 +625,13 @@
     // ========== 配置：部署后修改这里的地址 ==========
     // ?server=ws://127.0.0.1:3000 只在本机有效（联调/冒烟测试用），线上仍然走写死的地址。
     let player = null;
+    let roomMatch = null, roomPly = 0, waitingPlay = false;
+    let aiMatchId;
+    let accountRecords = null;
+    let recordsProblem = false;
+    let recordsRequest = 0;
+    let writingRecords = false;
+
     const SERVER_URL = new URL('/ws', location.href);
     SERVER_URL.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 
@@ -1947,7 +1960,6 @@ self.onmessage = function(e) {
         aiThinking: false,
     };
     const stats = {
-        pvp: { wins: 0, losses: 0, draws: 0 },
         pve_expert: { wins: 0, losses: 0, draws: 0 },
         pve_tongxuan: { wins: 0, losses: 0, draws: 0 },
         p2p: { wins: 0, losses: 0, draws: 0 }
@@ -2026,7 +2038,8 @@ self.onmessage = function(e) {
         if (game.gameOver) return false;
         if (game.mode === 'pve') return game.currentPlayer === pveHumanIdx && !game.aiThinking;
         if (game.mode === 'pvp') return true;
-        if (game.mode === 'p2p') return isLocalPlayerTurn() && !game.aiThinking;
+        if (game.mode === 'p2p') return wsConnected && !!wsRoomCode && !!roomMatch && !waitingPlay &&
+            (wsPlayerIndex === 1 || wsOpponentJoined) && isLocalPlayerTurn() && !game.aiThinking;
         return false;
     }
 
@@ -2138,7 +2151,8 @@ self.onmessage = function(e) {
         if (!player || !game.gameOver || replay.active || game.resultRecorded) return;
         if (![0, 1, 'draw'].includes(game.winner)) return;
         game.resultRecorded = true;
-        recordGameResult();
+        if (game.mode === 'pvp') return;
+        if (player.kind === 'guest') recordGameResult();
         persistReplayGame();
         if (location.hash === '#profile') renderProfile();
     }
@@ -2354,9 +2368,13 @@ self.onmessage = function(e) {
         const statsText = document.getElementById('statsText');
         const key = getStatsKey();
         if (!statsText || !stats[key]) return;
-        const s = stats[key];
+        if (player?.kind === 'account' && !accountRecords) {
+            statsText.textContent = '账号战绩暂未载入';
+            return;
+        }
+        const s = player?.kind === 'account' ? accountRecords[game.mode].totals : stats[key];
         const modeLabel = game.mode === 'pve'
-            ? ({ expert: '专家', tongxuan: '通玄' }[aiDifficulty] || '专家')
+            ? (player?.kind === 'account' ? '人机' : ({ expert: '专家', tongxuan: '通玄' }[aiDifficulty] || '专家'))
             : getModeLabel();
         statsText.textContent =
             `[${modeLabel}] 您 ${s.wins} 胜 - ${getOpponentLabel()} ${s.losses} 胜`;
@@ -2443,6 +2461,7 @@ self.onmessage = function(e) {
 
     // ---- 重置游戏 ----
     function resetGame(shouldSync = true) {
+        aiMatchId = crypto.randomUUID();
         game.board = [];
 
         for (let r = 0; r < BOARD_SIZE; r++) {
@@ -2492,9 +2511,7 @@ self.onmessage = function(e) {
         updateUI();
         drawBoard();
 
-        if (shouldSync) {
-            syncGameState();
-        }
+        if (shouldSync && game.mode === 'p2p' && wsPlayerIndex === 0) wsSend({ type: 'reset' });
 
         if (game.mode === 'pve' && game.currentPlayer !== pveHumanIdx) {
             const turn = nnToken;
@@ -2584,6 +2601,12 @@ self.onmessage = function(e) {
         const oppRow = pl.row + dr, oppCol = pl.col + dc;
         if (isInBounds(oppRow, oppCol) && game.board[oppRow][oppCol].walls[oppDir]) return;
         if (!isInBounds(oppRow, oppCol)) return;
+        if (game.mode === 'p2p' && !replay.active) {
+            if (!canOperate()) return;
+            waitingPlay = wsSend({ type: 'play', matchId: roomMatch, ply: roomPly,
+                action: (pl.row * BOARD_SIZE + pl.col) * 4 + RP_DIRS.indexOf(dir) });
+            return;
+        }
         game.board[pl.row][pl.col].walls[dir] = true;
         if (isInBounds(oppRow, oppCol)) game.board[oppRow][oppCol].walls[oppDir] = true;
 
@@ -2746,7 +2769,7 @@ self.onmessage = function(e) {
     }
 
     /*
-     * ---- 本地缓存：战绩全量 + 每模式最近 3 局的紧凑逐手（纯 localStorage，无数据库/无后端）----
+     * ---- 游客本地缓存；账号棋谱从服务器读取，待上报人机棋谱单独暂存 ----
      * 紧凑编码：一帧的盘面走 getStateKey 的 54 字节 latin1 串（原样存在 f.key 里），逐手压成 2 字节，
      * turnCount 1 字节；三段各自拼成一个大 Uint8Array 再 base64。一局 ~150 手 ≈ 11KB，3 模式 ×3 局 < 100KB。
      */
@@ -2862,6 +2885,10 @@ self.onmessage = function(e) {
 
     function loadReplayStore() {
         try {
+            if (player.kind === 'account') {
+                return { pve: accountRecords?.pve.recent.filter(x => x.blob) || [],
+                    p2p: accountRecords?.p2p.recent.filter(x => x.blob) || [] };
+            }
             const raw = localStorage.getItem(playerKey(LS_REPLAY_KEY));
             if (raw) {
                 const o = JSON.parse(raw);
@@ -2889,8 +2916,23 @@ self.onmessage = function(e) {
     // 一局终局后落盘：紧凑逐手插到队首，滚动只留最近 REPLAY_KEEP 局
     function persistReplayGame() {
         try {
-            if (replay.frames.length < 2) return;
-            if (replay.sim && replay.sim.frames.length) return;    // 模拟尾巴没并进真实档案
+            if (replay.frames.length < 2 || game.mode === 'pvp') return;
+            if (replay.sim && replay.sim.frames.length) return;
+            if (player.kind === 'account') {
+                if (game.mode === 'pve') {
+                    const actions = replay.frames.slice(0, -1).map(f => moveActionId(f.move)).filter(a => a >= 0);
+                    const queue = pendingRecords();
+                    queue.push({ id: aiMatchId, difficulty: aiDifficulty, side: pveHumanIdx, actions });
+                    writeLocal('siege.pending', queue);
+                    void uploadPending();
+                } else void refreshRecords();
+                return;
+            }
+            const history = readLocal('siege.history', Object.fromEntries(['pve', 'p2p'].map(mode =>
+                [mode, (loadReplayStore()[mode] || []).map(({ blob, ...rec }) => rec)])));
+            history[game.mode] = [{ ts: Date.now(), mode: game.mode, difficulty: game.mode === 'pve' ? aiDifficulty : null,
+                winner: game.winner, selfIdx: localIdx() }, ...history[game.mode]].slice(0, 20);
+            writeLocal('siege.history', history);    // 模拟尾巴没并进真实档案
             const store = loadReplayStore();
             const list = store[game.mode] || (store[game.mode] = []);
             list.unshift({
@@ -3310,7 +3352,7 @@ self.onmessage = function(e) {
         updateUI();
         drawBoard();
         // 复盘期间拒收过对端同步，退出时把权威局面重新广播一次
-        if (game.mode === 'p2p') syncGameState();
+        // Leaving replay never writes a historical board back to the room.
     }
 
     function hideReplayUI() {
@@ -4064,10 +4106,10 @@ self.onmessage = function(e) {
     }
 
     function syncGameState() {
-        if (replay.active) return;   // 回放中的棋盘不是局面，不能当作权威状态广播出去
+        if (replay.active || waitingPlay || !roomMatch) return;
         if (game.mode === 'p2p' && ws && ws.readyState === WebSocket.OPEN && wsRoomCode) {
             wsSend({
-                type: 'sync',
+                type: 'sync', matchId: roomMatch, ply: roomPly,
                 state: getNetworkState()
             });
         }
@@ -4103,7 +4145,7 @@ self.onmessage = function(e) {
             };
             game.mode = 'p2p';
             // 房主创建房间后初始化棋局，并同步到服务器保存
-            resetGame(true);
+            resetGame(false);
             updateUI();
             drawBoard();
         }
@@ -4114,6 +4156,8 @@ self.onmessage = function(e) {
             p2pStatus.style.color = '#5cb85c';
             copyRoomCodeBtn.style.display = 'none';
             game.mode = 'p2p';
+            roomMatch = null;
+            waitingPlay = false;
             // 加入者不自己 reset，等待服务器/房主 sync 当前棋局
             updateUI();
             drawBoard();
@@ -4127,10 +4171,6 @@ self.onmessage = function(e) {
             // 服务器只把消息转给对方，房主自己收不到回音 ⇒ 这里必须主动刷一次，
             // 否则"两边都到了"这个事实要等到下一次 updateUI 才落到开关的显示上（开关会一直不出现）。
             updateUI();
-            // 房主收到加入通知后，把当前完整棋局同步一次
-            if (wsPlayerIndex === 0) {
-                syncGameState();
-            }
         }
         else if (msg.type === 'sync_request') {
             // 只有房主响应同步请求
@@ -4140,6 +4180,17 @@ self.onmessage = function(e) {
         }
         else if (msg.type === 'sync') {
             if (!msg.state) return;
+            if (msg.matchId !== roomMatch) {
+                if (replay.active) exitReplay();
+                replay.frames = [];
+                game.resultRecorded = false;
+            }
+            if (msg.matchId !== roomMatch || msg.ply !== roomPly) {
+                if (replay.active) exitReplay();
+                waitingPlay = false;
+            }
+            roomMatch = msg.matchId;
+            roomPly = msg.ply;
             applyNetworkState(msg.state);
             // 同步是谁发的都行（两边落子后都 sync），所以文案不再假定"房主的棋局"；顺带报自己执什么颜色
             p2pStatus.textContent = '✅ 已同步棋局 · ' + mySideText();
@@ -4151,7 +4202,7 @@ self.onmessage = function(e) {
                 p2pStatus.textContent = '🔄 对方请求开始新游戏';
                 p2pStatus.style.color = '#f0d4a0';
                 // 房主直接重置并同步
-                resetGame(true);
+                wsSend({ type: 'reset' });
             }
         }
         else if (msg.type === 'restart') {
@@ -4181,6 +4232,7 @@ self.onmessage = function(e) {
             drawBoard();
         }
         else if (msg.type === 'error') {
+            waitingPlay = false;
             p2pStatus.textContent = '❌ ' + msg.message;
             p2pStatus.style.color = '#ff6b6b';
         }
@@ -4414,10 +4466,7 @@ self.onmessage = function(e) {
     });
     if (p2pSideSwitch) p2pSideSwitch.addEventListener('click', () => {
         if (game.mode !== 'p2p' || !wsRoomCode || gameStartedYet()) return;
-        hostBlue = !hostBlue;
-        syncGameState();
-        updateUI();
-        drawBoard();
+        wsSend({ type: 'swap', matchId: roomMatch, ply: roomPly });
         p2pStatus.textContent = '🔄 已换边：' + mySideText();
         p2pStatus.style.color = '#f0d4a0';
     });
@@ -4428,6 +4477,8 @@ self.onmessage = function(e) {
             modeBtns.forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
             game.mode = btn.dataset.mode;
+            roomMatch = null;
+            waitingPlay = false;
             updateAIControlVisibility();
             if (game.mode === 'p2p') {
                 p2pRoomPanel.style.display = 'flex';
@@ -4451,7 +4502,7 @@ self.onmessage = function(e) {
         if (replay.active) exitReplay();
         if (game.mode === 'p2p' && ws && ws.readyState === WebSocket.OPEN) {
             if (wsPlayerIndex === 0) {
-                resetGame(true);
+                wsSend({ type: 'reset' });
             } else {
                 wsSend({ type: 'reset_request' });
                 p2pStatus.textContent = '⏳ 已请求房主开始新游戏';
@@ -4551,22 +4602,89 @@ self.onmessage = function(e) {
         try { sessionStorage.removeItem(GUEST_KEY); } catch {}
     }
 
+    let historyMode = 'pve';
+    document.getElementById('historyAI').onclick = () => { historyMode = 'pve'; renderProfile(); };
+    document.getElementById('historyOnline').onclick = () => { historyMode = 'p2p'; renderProfile(); };
+    function readLocal(key, fallback) {
+        try { return JSON.parse(localStorage.getItem(playerKey(key))) ?? fallback; }
+        catch { return fallback; }
+    }
+    function writeLocal(key, value) {
+        try { localStorage.setItem(playerKey(key), JSON.stringify(value)); } catch {}
+    }
+    function pendingRecords() { return readLocal('siege.pending', []); }
+    function acceptRecords(modes, seq) {
+        if (seq !== recordsRequest) return;
+        accountRecords = modes;
+        recordsProblem = false;
+        updateStatsDisplay();
+        if (location.hash === '#profile') renderProfile();
+    }
+    async function refreshRecords() {
+        if (player?.kind !== 'account') return;
+        const seq = ++recordsRequest;
+        try {
+            const response = await fetch('/auth/records', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+            if (!response.ok) throw new Error();
+            acceptRecords((await response.json()).modes, seq);
+        } catch {
+            if (seq === recordsRequest) {
+                recordsProblem = true;
+                if (location.hash === '#profile') renderProfile();
+            }
+        }
+    }
+    async function uploadPending() {
+        if (player?.kind !== 'account' || writingRecords) return;
+        writingRecords = true;
+        let failed = false;
+        try {
+            for (const match of pendingRecords()) {
+                const response = await fetch('/auth/records', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(match), signal: AbortSignal.timeout(10000) });
+                if ([400, 422].includes(response.status)) {
+                    console.warn('围城：服务器未接受此人机棋谱', response.status);
+                    writeLocal('siege.pending', pendingRecords().filter(x => x.id !== match.id));
+                    writeLocal('siege.failed', true);
+                    continue;
+                }
+                if (!response.ok) throw new Error();
+                writeLocal('siege.pending', pendingRecords().filter(x => x.id !== match.id));
+            }
+        } catch { failed = true; }
+        finally { writingRecords = false; }
+        await refreshRecords();
+        if (failed && location.hash === '#profile') renderProfile();
+    }
+    window.addEventListener('online', uploadPending);
+    setInterval(() => { if (player?.kind === 'account' && pendingRecords().length) void uploadPending(); }, 30000);
+
     function renderProfile() {
-        const { wins, losses, draws } = Object.values(stats).reduce((total, bucket) => {
-            for (const key of ['wins', 'losses', 'draws']) total[key] += Math.max(0, bucket[key]);
-            return total;
-        }, { wins: 0, losses: 0, draws: 0 });
+        const account = player.kind === 'account';
+        const zero = { wins: 0, losses: 0, draws: 0 };
+        const ai = account ? accountRecords?.pve.totals || zero : Object.fromEntries(
+            Object.keys(zero).map(k => [k, stats.pve_expert[k] + stats.pve_tongxuan[k]]));
+        const online = account ? accountRecords?.p2p.totals || zero : stats.p2p;
+        const { wins, losses, draws } = Object.fromEntries(Object.keys(zero).map(k => [k, ai[k] + online[k]]));
         const games = wins + losses + draws;
         document.getElementById('profileName').textContent = player.username;
-        document.getElementById('profileScope').textContent = player.kind === 'account'
-            ? '玄天账号 · 战绩仅保存在当前浏览器，不跨设备同步。'
-            : '游客身份 · 战绩仅保存在当前浏览器，不会并入玄天账号。';
+        document.getElementById('profileScope').textContent = !account
+            ? '游客战绩仅保存在当前浏览器。'
+            : recordsProblem ? '暂时无法刷新账号战绩，请稍后重试。'
+            : pendingRecords().length ? '有未同步的人机对局，联网后会自动重试。'
+            : readLocal('siege.failed', false) ? '账号战绩跨设备同步。部分人机棋谱未通过校验。'
+            : accountRecords ? '账号战绩跨设备同步。' : '正在读取账号战绩…';
         for (const [key, value] of Object.entries({
             statGames: games, statWins: wins, statLosses: losses, statDraws: draws,
             statRate: games ? (wins / games * 100).toFixed(1) + '%' : '—'
-        })) document.getElementById(key).textContent = value;
-        const recent = Object.values(loadReplayStore()).flat()
-            .filter(rec => rec && Number.isFinite(rec.ts)).sort((a, b) => b.ts - a.ts);
+        })) document.getElementById(key).textContent = account && !accountRecords ? '—' : value;
+        document.getElementById('historyAI').setAttribute('aria-pressed', historyMode === 'pve');
+        document.getElementById('historyOnline').setAttribute('aria-pressed', historyMode === 'p2p');
+        const selected = historyMode === 'pve' ? ai : online;
+        document.getElementById('modeTotals').textContent = account && !accountRecords ? ''
+            : selected.wins + ' 胜 · ' + selected.losses + ' 负 · ' + selected.draws + ' 平';
+        const recent = account ? accountRecords?.[historyMode].recent || [] :
+            readLocal('siege.history', {})[historyMode] || loadReplayStore()[historyMode] || [];
         const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
         const list = document.getElementById('recentMatches');
         list.replaceChildren();
@@ -4587,7 +4705,7 @@ self.onmessage = function(e) {
             row.append(badge, label, time);
             list.append(row);
         }
-        document.getElementById('profileEmpty').hidden = recent.length > 0;
+        document.getElementById('profileEmpty').hidden = recent.length > 0 || (account && !accountRecords);
     }
 
     function renderScreen(moveFocus = false) {
@@ -4602,7 +4720,7 @@ self.onmessage = function(e) {
         profileLink.textContent = profile ? '返回棋桌' : '个人主页';
         if (profile) {
             renderProfile();
-            if (moveFocus) document.getElementById('profileName').focus();
+            if (moveFocus) { document.getElementById('profileName').focus(); if (player.kind === 'account') void uploadPending(); }
         } else if (player && moveFocus) {
             canvas.focus();
         }
@@ -4613,6 +4731,7 @@ self.onmessage = function(e) {
         loadStats();
         updateStatsDisplay();
         renderScreen();
+        if (identity.kind === 'account') void uploadPending();
     }
     function enterGuest() {
         try { sessionStorage.setItem(GUEST_KEY, '1'); } catch {}

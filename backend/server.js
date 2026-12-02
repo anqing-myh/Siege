@@ -1,20 +1,76 @@
 const { WebSocketServer } = require('ws');
 const http = require('http');
 
-const { randomInt } = require('node:crypto');
+const { randomInt, randomUUID } = require('node:crypto');
 const { createAuth } = require('./auth');
 const PORT = Number(process.env.PORT ?? 3400);
 const HOST = process.env.HOST || '127.0.0.1';
 const origin = new URL(process.env.PUBLIC_ORIGIN || 'http://127.0.0.1:' + PORT).origin;
-const auth = createAuth({
-  origin, authOrigin: process.env.XUANTIAN_AUTH_ORIGIN || 'https://www.xuantiangame.com',
-  clientId: process.env.XUANTIAN_CLIENT_ID || 'siege', secret: process.env.XUANTIAN_CLIENT_SECRET,
-  callback: process.env.XUANTIAN_REDIRECT_URI || origin + '/auth/callback'
-});
+const { E, replay, view, readPreview } = require('./matches');
+const { openRecords } = require('./records');
+const clientId = process.env.XUANTIAN_CLIENT_ID || 'siege';
+const authOrigin = process.env.XUANTIAN_AUTH_ORIGIN || 'https://www.xuantiangame.com';
+const secret = process.env.XUANTIAN_CLIENT_SECRET;
+const auth = createAuth({ origin, authOrigin, clientId, secret,
+  callback: process.env.XUANTIAN_REDIRECT_URI || origin + '/auth/callback' });
+const records = openRecords(process.env.SIEGE_DB_FILE ||
+  (process.env.NODE_ENV === 'production' ? '/var/lib/siege/matches.sqlite' : ':memory:'),
+secret && (async payload => {
+  const response = await fetch(new URL('/api/game/' + encodeURIComponent(clientId) + '/matches', authOrigin), {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(6000),
+    headers: { 'Content-Type': 'application/json',
+      Authorization: 'Basic ' + Buffer.from(clientId + ':' + secret).toString('base64') },
+    body: JSON.stringify(payload)
+  });
+  await response.body?.cancel();
+  return response.status;
+}));
+const flushRecords = () => records.flush().catch(err => console.error('Siege match sync:', err.message));
+setInterval(flushRecords, 15000).unref();
+function saveRecord(match) {
+  if (records.save(match)) void flushRecords();
+}
+function json(res, status, data) {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+async function smallJson(req) {
+  const parts = [];
+  let size = 0;
+  for await (const part of req) {
+    size += part.length;
+    if (size > 4096) return null;
+    parts.push(part);
+  }
+  try { return JSON.parse(Buffer.concat(parts)); } catch { return null; }
+}
+async function handleRecords(req, res, url) {
+  if (url.pathname !== '/auth/records') return false;
+  if (req.method !== 'GET' && req.method !== 'POST') { json(res, 405, {}); return true; }
+  if (req.method === 'POST' && (req.headers.origin !== origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))) {
+    json(res, 403, {}); return true;
+  }
+  const user = await auth.verifiedUser(req);
+  if (!user) { json(res, 401, {}); return true; }
+  if (req.method === 'GET') { json(res, 200, { modes: records.profile(user.id) }); return true; }
+  const data = await smallJson(req);
+  if (typeof data?.id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(data.id) ||
+      !['expert', 'tongxuan'].includes(data.difficulty) || ![0, 1].includes(data.side)) {
+    json(res, 400, {}); return true;
+  }
+  const end = replay(data.actions);
+  if (!end) { json(res, 422, {}); return true; }
+  saveRecord({ id: 'ai:' + user.id + ':' + data.id, mode: 'pve', difficulty: data.difficulty,
+    winner: end.winner, actions: data.actions, players: [{ userId: user.id, side: data.side }],
+    verification: 'legal-replay' });
+  json(res, 200, { modes: records.profile(user.id) });
+  return true;
+}
 
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, origin);
+    if (await handleRecords(req, res, url)) return;
     if (await auth.handle(req, res, url)) return;
     if (req.method === 'GET' && url.pathname === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return;
@@ -51,6 +107,16 @@ const heartbeat = setInterval(() => {
 heartbeat.unref();
 
 const rooms = new Map();
+function newMatch(room) {
+  room.id = randomUUID();
+  room.board = E.newGame();
+  room.actions = [];
+  room.end = null;
+  room.preview = null;
+}
+function stateMessage(room) {
+  return { type: 'sync', matchId: room.id, ply: room.actions.length, state: view(room.board, room.hostBlue, room.end, room.preview) };
+}
 const CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function generateRoomCode() {
@@ -92,7 +158,11 @@ function leaveRoom(ws) {
   room.players = room.players.filter(p => p.ws !== ws);
 
   const host = room.players.find(p => p.playerIndex === 0);
-  if (host) send(host.ws, { type: 'opponent_left' });
+  if (host) {
+    send(host.ws, { type: 'opponent_left' });
+    newMatch(room);
+    send(host.ws, stateMessage(room));
+  }
 
   ws.currentRoom = null;
   ws.playerIndex = null;
@@ -119,10 +189,9 @@ wss.on('connection', (ws) => {
           code = generateRoomCode();
         } while (rooms.has(code));
 
-        rooms.set(code, {
-          players: [{ ws, playerIndex: 0 }],
-          state: msg.state || null
-        });
+        const room = { players: [{ ws, playerIndex: 0 }], hostBlue: false };
+        newMatch(room);
+        rooms.set(code, room);
 
         ws.currentRoom = code;
         ws.playerIndex = 0;
@@ -132,6 +201,7 @@ wss.on('connection', (ws) => {
           roomCode: code,
           playerIndex: 0
         });
+        send(ws, stateMessage(room));
 
         return;
       }
@@ -152,6 +222,9 @@ wss.on('connection', (ws) => {
           return;
         }
 
+        if (ws.user && room.players.some(p => p.ws.user?.id === ws.user.id)) {
+          send(ws, { type: 'error', message: '不能用同一玄天账号与自己联机' }); return;
+        }
         leaveRoom(ws);
         room.players.push({ ws, playerIndex: 1 });
 
@@ -170,13 +243,7 @@ wss.on('connection', (ws) => {
           send(host.ws, { type: 'opponent_joined', opponentName: ws.user?.username || null });
         }
 
-        if (room.state) {
-          send(ws, {
-            type: 'sync',
-            from: 0,
-            state: room.state
-          });
-        }
+        send(ws, stateMessage(room));
 
         return;
       }
@@ -190,21 +257,52 @@ wss.on('connection', (ws) => {
 
       const room = rooms.get(ws.currentRoom);
 
-      if (msg.type === 'sync_request') {
-        if (room.state) send(ws, { type: 'sync', state: room.state });
+      if (msg.type === 'sync_request') { send(ws, stateMessage(room)); return; }
+      if (msg.type === 'reset' && ws.playerIndex === 0) {
+        newMatch(room);
+        broadcast(room, stateMessage(room));
         return;
       }
-      if (msg.type === 'sync') {
-        if (msg.state) {
-          room.state = msg.state;
+      if (msg.type !== 'reset_request' && (msg.matchId !== room.id || msg.ply !== room.actions.length)) return;
+      if (msg.type === 'swap' && room.players.length === 2 && !room.actions.length && !room.preview) {
+        room.hostBlue = !room.hostBlue;
+        broadcast(room, stateMessage(room));
+        return;
+      }
+      if (msg.type === 'sync' || msg.type === 'play') {
+        const side = room.hostBlue ? 1 - ws.playerIndex : ws.playerIndex;
+        if (room.players.length !== 2 || room.end || side !== room.board.currentPlayer) return;
+        if (msg.type === 'sync') {
+          const preview = readPreview(room.board, msg.state);
+          if (preview) {
+            room.preview = preview;
+            broadcast(room, stateMessage(room), ws);
+          }
+          return;
         }
-
-        broadcast(room, {
-          type: 'sync',
-          from: ws.playerIndex,
-          state: room.state
-        }, ws);
-
+        if (!Number.isInteger(msg.action) || !E.legalActions(room.board, side).includes(msg.action)) {
+          send(ws, stateMessage(room));
+          send(ws, { type: 'error', message: '着法无效，已恢复服务器棋局' });
+          return;
+        }
+        const count = room.board.turnCount;
+        E.applyAction(room.board, side, msg.action);
+        room.actions.push(msg.action);
+        room.preview = null;
+        room.end = E.terminalInfo(room.board);
+        if (room.end) {
+          room.board.currentPlayer = side;
+          room.board.turnCount = count;
+          try {
+            saveRecord({ id: room.id, mode: 'p2p', winner: room.end.winner, actions: room.actions,
+              players: room.players.map(p => ({ userId: p.ws.user?.id,
+                side: room.hostBlue ? 1 - p.playerIndex : p.playerIndex })), verification: 'server' });
+          } catch (e) {
+            console.error('Saving Siege room result:', e.message);
+            broadcast(room, { type: 'error', message: '本局战绩保存失败，请联系站点管理员' });
+          }
+        }
+        broadcast(room, stateMessage(room));
         return;
       }
 
