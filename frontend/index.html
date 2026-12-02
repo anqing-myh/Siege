@@ -413,6 +413,9 @@
                 </div>
             </div>
             <div class="btn-group">
+                <span id="accountLabel" hidden></span>
+                <a class="btn-restart" id="accountLogin" href="/auth/login" hidden>玄天账号登录</a>
+                <button class="btn-restart" id="accountLogout" hidden>退出</button>
                 <button class="btn-restart" id="restartBtn">🔄 新游戏</button>
                 <button class="btn-restart" id="rulesBtn">📖 规则</button>
             </div>
@@ -442,11 +445,11 @@
     </div>
     <div id="aiControlBar">
         <div id="aiProgressBar"><div id="aiProgressFill"></div></div>
-        <span id="tongxuanInfo" class="tx-info" style="display:none"></span>
+        <span id="tongxuanInfo" class="tx-info" role="status" style="display:none"></span>
+        <button id="nnRetry" class="btn-restart" hidden>重试通玄</button>
         <div id="difficultyRow">
             <span>难度：</span>
             <button class="diff-btn active" data-diff="expert">专家</button>
-            <button class="diff-btn" data-diff="master">大师</button>
             <button class="diff-btn" data-diff="tongxuan">通玄</button>
             <div class="side-box" id="pveSideBox">
                 <span class="side-cap red on" data-cap="red">红方</span>
@@ -510,10 +513,8 @@
 (function() {
     // ========== 配置：部署后修改这里的地址 ==========
     // ?server=ws://127.0.0.1:3000 只在本机有效（联调/冒烟测试用），线上仍然走写死的地址。
-    const LOCAL_WS = /^ws:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/;
-    const SERVER_URL = (LOCAL_WS.test(new URLSearchParams(location.search).get('server') || '')
-        ? new URLSearchParams(location.search).get('server')
-        : 'wss://siege-server.zeabur.app');
+    const SERVER_URL = new URL('/ws', location.href);
+    SERVER_URL.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 
     const BOARD_SIZE = 7;
     const CELL_SIZE = 60;
@@ -1690,101 +1691,39 @@ self.onmessage = function(e) {
         return aiWorker;
     }
 
-    // ---- NN 难度档（大师 / 通玄）的 Web Worker ----
-    // 「大师」「通玄」是**难度名**，模型另有对外名：通玄 = NN_NAME（每一代选出来的冠军，
-    // xuantian 01 = tongxuan_v1.onnx（gen007A3），xuantian 02 = xuantian_02.onnx（gen008B1，3.1.19 起退到大师档），
-    // xuantian 03 = xuantian_03.onnx（gen013_qv24，3.2.3 起下线留档），xuantian 04 = xuantian_04.onnx（gen014_a1，现役冠军）。
-    // 换代时改这里 + nn_worker.js 里的同名常量（两处，Worker 是独立作用域拿不到页面这两个）。
     const NN_NAME = 'xuantian 04';
-    const NN_MASTER_NAME = 'xuantian 02';
-    // 会用网络的两档（专家始终是规则 AI）。徽章/进度条/回退话术都按这个判断，别再写死 'tongxuan'。
-    function isNNDiff(d) { return d === 'master' || d === 'tongxuan'; }
-    // 对局通道的名字（复盘通道不在这儿：它恒用冠军，见 nn_worker.js 的 runSuggest）
-    function nnPlayName() { return aiDifficulty === 'master' ? NN_MASTER_NAME : NN_NAME; }
-    // 规则 AI（engine/siege_ai.js 由 engine/extract_worker.js 从本页内嵌的旧 AI 逐字节抽出）
-    // 仍是**回退路径**：ai3=深度3=专家，ai4=深度4=网络不可用时代打的那一档。
-    // 上线前 check_frontend_sync.js 会卡两端漂移。
-    // 失败必须"可见 + 快"：Worker 静默死掉 = 进度条不涨 + AI 永不落子，是最坏的体验。
-    // 因此：创建即探测（ping 4 秒无回音 = 脚本没跑起来），加载状态写进页面上的 #tongxuanInfo。
+    function isNNDiff(d) { return d === 'tongxuan'; }
     let nnWorker = null;
     let nnReady = false;
     let nnDisabled = false;
-    let nnInfo = null;
-    let nnWhy = null;         // 最近一次不可用的原因（复盘面板要复用）
-    let nnDegradeRecoverable = false;   // 这次回退只是"权重还没到货"⇒ Worker 仍在后台下，ready 一到就接手
-    let nnRecoverNext = false;          // 一次性开关：由加载看门狗竖起，被 nnDegradeUI 吃掉
+    let nnOptedIn = false;
+    let nnWhy = '';
     let nnToken = 0;
-    let nnWatchdog = null;
-    let nnAbort = null;       // 本手的回退动作，由 startNNTurn 注册；探测失败时也能触发
-    let nnRamp = null;        // 加载/思考期间让进度条缓慢爬升的心跳
-    const NN_PING_MS = 4000;              // Worker 脚本是否活着
-    const NN_HARD_WAIT_READY = 12000;     // 已就绪后单手硬超时
-    const NN_HARD_WAIT_LOAD = 120000;     // 首次下载 ORT+权重（约 19 MB）的硬超时
+    let nnStartup = null;
+    let nnTurn = null;
 
-    function nnBadge(text, cls, full) {
+    function renderNNStatus() {
+        const show = game.mode === 'pve' && isNNDiff(aiDifficulty) && !replay.active;
         const el = document.getElementById('tongxuanInfo');
-        if (!el) return;
-        if (!isNNDiff(aiDifficulty)) { el.style.display = 'none'; return; }
-        el.style.display = '';
-        el.textContent = text;
-        el.title = full || text;
-        el.className = 'tx-info ' + (cls || '');
-    }
-    function nnTierText(i) {
-        return `${nnPlayName()} ${i.simsMax} sims/手 ≤${(i.budgetMs / 1000).toFixed(1)}s`;
-    }
-    function nnStopRamp() { if (nnRamp) { clearInterval(nnRamp); nnRamp = null; } }
-    function nnStartRamp() {
-        nnStopRamp();
-        let p = 0.05;
-        setAIProgress(p);
-        nnRamp = setInterval(() => {
-            p = Math.min(0.92, p + (0.92 - p) * 0.06 + 0.003);
-            setAIProgress(p);
-        }, 300);
+        document.getElementById('nnRetry').hidden = !(show && nnDisabled);
+        el.style.display = show ? '' : 'none';
+        el.title = nnWhy;
+        el.className = 'tx-info ' + (nnDisabled ? 'tx-bad' : nnReady ? 'tx-ok' : 'tx-warn');
+        el.textContent = nnReady ? '通玄已就绪 · 下一次 AI 回合起接管'
+            : nnDisabled ? '通玄暂不可用，规则 AI 代打' : '通玄加载中，规则 AI 可先代打';
     }
 
-    // 网络不可用 -> 本手交回规则 AI（深度 4），页面上留话。难度选择**不动**：
-    // 大师/通玄现在只差"用哪份权重"，把按钮改成另一档反而把实际对手说错了
-    // （改档 = 战绩归到那一档，而归档依据是"用户选的档位"，不是"这台机器临时能跑什么"）。
-    function nnDegradeUI(reason) {
-        nnDisabled = true;
-        nnStopRamp();
-        const why = reason || '未知原因';
-        nnWhy = why;
-        // "加载超时"不等于"这台机器跑不了网络"：托管端 CDN 偶尔把 8 MB 压到 200 s 以上，
-        // 而那一手不能干等 ⇒ 交规则 AI 代打，但**别把 Worker 判死**（nnRecoverNext）。
-        nnDegradeRecoverable = nnRecoverNext; nnRecoverNext = false;
-        nnBadge(nnPlayName() + ' 不可用：' + why.slice(0, 140) + (nnDegradeRecoverable ? '（后台继续下载，到货自动接手）' : ''),
-            'tx-bad', why);
-        statusMessage.textContent = '⚠ ' + nnPlayName() + ' 不可用，本局由规则 AI（深度 4）代打' +
-            (nnDegradeRecoverable ? '，权重下完就换回网络' : '');
-        console.warn('[xuantian] 回退规则 AI:', reason);
-    }
-    function nnFailNow(reason) {
-        const a = nnAbort; nnAbort = null;
-        if (a) a(reason);
-        else nnDegradeUI(reason);
-    }
-
-    // ---- 复盘用的一次性请求 ----
-    // 与对局通道共用同一个 Worker，复盘读的是**冠军那份对弈权重**（3.1.19 起读数与对弈同权重，
-    // 不再另下一份分析权重）。只点过大师的用户第一次复盘会在这一步把冠军下下来（4.5 MB）。
-    // 结果按 id 走自己的回调表，不碰 think 的 nnAbort/进度条：复盘时根本没有对局在跑，两条通道不会撞车。
     const nnJobs = new Map();
     let nnJobSeq = 1e9;   // 对局 id 从 1 递增，复盘 id 从 1e9 递增，互不串台
-    // 首帧的超时里要装得下那次"只有复盘才会发生"的冠军权重下载（之后 Worker 命中缓存，不再有这个开销）
-    const NN_ANALYSIS_FETCH_MS = 30000;
     function nnAsk(kind, payload, timeoutMs, onPartial) {
         return getNNWorker().then(worker => {
-            if (!worker) throw new Error(nnWhy || (NN_NAME + ' 不可用'));
             const id = ++nnJobSeq;
             return new Promise((res, rej) => {
                 const timer = setTimeout(() => {
                     nnJobs.delete(id);
                     rej(new Error(kind === 'analyze' ? '整局评估超时'
                         : kind === 'searchAnalyze' ? '整局搜索判读超时' : '本手评估超时'));
-                }, timeoutMs + NN_ANALYSIS_FETCH_MS);   // 首帧可能夹着分析权重的下载，见上面 NN_ANALYSIS_FETCH_MS
+                }, timeoutMs);
                 nnJobs.set(id, {
                     partial: onPartial,
                     done: (msg) => {
@@ -1809,173 +1748,78 @@ self.onmessage = function(e) {
         }
     }
 
-    function nnPersistentListener(e) {
-        const m = e.data || {};
-        if (m.type === 'pong') { nnAlive = true; return; }
-        if (m.type === 'analysis' || m.type === 'suggestion' || m.type === 'searchAnalysis') { nnResolveJob(m); return; }
-        if (m.type !== 'status') return;
-        if (m.phase === 'loading') {
-            nnBadge(nnPlayName() + ' 加载中：ONNX 运行时 + 权重 约 19 MB（只需一次）…', 'tx-warn');
-            statusMessage.textContent = '🧠 ' + nnPlayName() + ' 首次加载中（约 19 MB，只需一次）…';
-        } else if (m.phase === 'ready') {
-            nnReady = true; nnInfo = m.info;
-            // 之前只是"没赶上这一手"的回退 ⇒ 现在权重到货，下一手起恢复正常走网络（不改难度按钮）
-            if (nnDisabled && nnDegradeRecoverable) {
-                nnDisabled = false; nnDegradeRecoverable = false; nnWhy = null;
-                if (/代打/.test(statusMessage.textContent))
-                    statusMessage.textContent = '🧠 ' + nnPlayName() + ' 已到货，从下一手起接手';
-                console.log('[xuantian] 到货迟到但赶上了：解除回退');
-            }
-            nnBadge(nnTierText(m.info), 'tx-ok');
-            console.log('[xuantian] 就绪', m.info);
-        } else if (m.phase === 'failed') {
-            nnFailNow(m.message);
+    function clearNNTurn() {
+        if (nnTurn) clearTimeout(nnTurn.timer);
+        nnTurn = null;
+    }
+
+    function failNN(reason) {
+        const turn = nnTurn;
+        clearNNTurn();
+        nnWorker?.terminate();
+        nnWorker = null;
+        nnReady = false;
+        nnDisabled = true;
+        nnWhy = reason || '未知错误';
+        if (nnStartup) {
+            clearTimeout(nnStartup.timer);
+            nnStartup.reject(new Error(nnWhy));
+            nnStartup = null;
         }
+        for (const [id, job] of nnJobs) job.done({ id, error: nnWhy });
+        renderNNStatus();
+        if (turn) turn.fallback();
     }
 
-    let nnAlive = false;
-    let nnPingWatchdog = null;
-    const NN_REV = 'v22';   // 与 nn_worker.js 里的 REV 同步（两档对弈权重与脚本都靠它破缓存）；改权重/脚本时一起 +1，避免旧缓存被当成新版本
-
-    // 脚本"load failed"（error 事件 message 为空）= 脚本没取到，但页面自己的 fetch 可能照样 200，
-    // 因为 Worker 脚本走 no-cors 且受 COEP/CORP 约束，而 fetch 走 cors 模式。这里把三条证据拼进徽章：
-    // 状态码+MIME、是否被重定向到别的域名（Zeabur/CDN 常见）、同源 blob Worker 能不能起（区分"URL 被拦"和"Worker 整体被禁"）。
-    function nnDiagFetch(name, lead) {
-        const bits = [];
-        fetch(name + '?rev=' + NN_REV + '&diag=1', { cache: 'no-store' })
-            .then(r => {
-                bits.push('HTTP ' + r.status, r.headers.get('content-type') || '无类型');
-                if (r.url.indexOf(location.origin + '/' + name) !== 0) bits.push('实际地址 ' + r.url.replace(/^https?:\/\//, '').slice(0, 48));
-            })
-            .catch(err => bits.push('fetch 失败：' + ((err && err.message) || err)))
-            .then(() => new Promise(res => {
-                try {
-                    const u = URL.createObjectURL(new Blob(['self.onmessage=function(){postMessage(1)}'], { type: 'text/javascript' }));
-                    const b = new Worker(u);
-                    const done = (txt) => { clearTimeout(t); b.terminate(); URL.revokeObjectURL(u); bits.push(txt); res(); };
-                    const t = setTimeout(() => done('blobWorker=无响应'), 1500);
-                    b.onmessage = () => done('blobWorker=正常');
-                    b.onerror = () => done('blobWorker=被拦');
-                    b.postMessage(0);
-                } catch (e) { bits.push('blobWorker=不能创建'); res(); }
-            }))
-            .then(() => {
-                bits.push('跨源隔离=' + (self.crossOriginIsolated ? '开' : '关'));
-                nnDegradeUI((lead || (name + ' 取不到')) + '：' + bits.join('；'));
-            });
-    }
-    let nnLoading = null;
-    // 线上实测：siege.zeabur.com 上 `new Worker('nn_worker.js')` 直接 load failed（message/filename 全空），
-    // 而同页面的 blob Worker（旧 AI 就是 blob）正常。所以改成"取源码 → blob 起 Worker"，
-    // 并把页面目录注入 __NN_BASE，让 Worker 里的相对路径仍能解析成绝对地址。
-    function nnCreateWorker() {
-        const url = 'nn_worker.js?rev=' + NN_REV;
-        return fetch(url, { cache: 'no-store' })
-            .then(r => {
-                if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (r.headers.get('content-type') || '无类型'));
-                return r.text();
-            })
-            .then(src => {
-                if (/^\s*</.test(src)) throw new Error('拿到的是 HTML（托管端把未知路径兜底成页面了）');
-                const base = new URL('nn_worker.js', location.href).href.replace(/[^/]*$/, '');
-                const code = `self.__NN_BASE=${JSON.stringify(base)};\n${src}\n`;
-                const objUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-                let w;
-                try {
-                    w = new Worker(objUrl);
-                } finally {
-                    URL.revokeObjectURL(objUrl);
-                }
-                return w;
-            });
-    }
     function getNNWorker() {
-        if (nnDisabled) return Promise.resolve(null);
-        if (nnWorker) return Promise.resolve(nnWorker);
-        if (nnLoading) return nnLoading;
-        nnAlive = false;
-        nnBadge(nnPlayName() + ' 加载中…（前端 ' + NN_REV + '，内联模式）', 'tx-warn');
-        nnLoading = nnCreateWorker().then(w => {
-            nnLoading = null;
-            nnWorker = w;
-            w.addEventListener('message', nnPersistentListener);
-            w.addEventListener('error', ev => {
-                const msg = (ev && ev.message) || '';
-                if (msg) nnDegradeUI('nn_worker.js 脚本异常：' + msg);
-                else nnDiagFetch('nn_worker.js', '内联 Worker 未能启动');
-            });
-            w.postMessage({ ping: true });
-            nnPingWatchdog = setTimeout(() => {
-                if (!nnAlive && !nnDisabled) {
-                    nnDegradeUI('nn_worker.js 无响应（多半是它的依赖 ort/、nn_ai.js、siege_engine.js 没部署成功，' +
-                                '或服务器把 .js/.wasm 的 Content-Type 发错了）');
-                }
-            }, NN_PING_MS);
-            return w;
-        }).catch(err => {
-            nnLoading = null;
-            nnDegradeUI('nn_worker.js 源码取不到：' + ((err && err.message) || err));
-            return null;
-        });
-        return nnLoading;
-    }
-
-    function startNNTurn(stateCopy, onResult, onClassic) {
-        const myId = ++nnToken;
-        // 这一手用哪份权重在**发出的那一刻**定死（Worker 里的 play 决定加载哪份权重），
-        // 徽章上的名字也跟着它走 —— 别让"思考期间点了别的难度按钮"把口径改到一半。
-        const playKey = aiDifficulty === 'master' ? 'master' : 'tongxuan';
-        const playName = playKey === 'master' ? NN_MASTER_NAME : NN_NAME;
-        return getNNWorker().then(worker => {
-            if (myId !== nnToken) return;           // 期间重开/换难度，这条线作废
-            if (!worker) { nnStopRamp(); onClassic(); return; }
-            const detach = () => {
-                clearTimeout(nnWatchdog);
-                nnWatchdog = null;
-                nnStopRamp();
-                worker.onmessage = null;
-                worker.onerror = null;
-                nnAbort = null;
-            };
-            nnAbort = function (reason) {
-                if (myId !== nnToken) return;
-                nnToken++;               // 作废这条线上可能的迟到结果
-                detach();
-                nnDegradeUI(reason);
-                onClassic();
-            };
-            worker.onmessage = function (e) {
-                const msg = e.data || {};
-                if (msg.type === 'progress') { nnStopRamp(); setAIProgress(msg.value); return; }
-                if (msg.type === 'status') return;            // 由 persistent listener 统一处理
-                if (msg.id !== myId) return;
-                if (msg.type === 'error') { nnFailNow(msg.message); return; }
-                detach();
-                if (msg.meta) {
-                    console.log('[xuantian] 本手', msg.meta);
-                    if (nnInfo) {
-                        const why = msg.meta.why ? ' · ' + msg.meta.why : '';
-                        // 温度只对"搜索出来的那一手"有意义（规则判定的那几类压根不采样），所以没有 temp 就不写
-                        const tau = msg.meta.temp ? ' · τ=' + Number(msg.meta.temp).toFixed(2) : '';
-                        nnBadge(`${playName} 上一手 ${msg.meta.sims} sims / ${(msg.meta.ms / 1000).toFixed(1)}s${why}${tau}`, 'tx-ok');
+        if (!nnOptedIn || nnDisabled) return Promise.reject(new Error(nnWhy || '请先加载通玄'));
+        if (nnReady) return Promise.resolve(nnWorker);
+        if (nnStartup) return nnStartup.promise;
+        let resolve, reject;
+        const promise = new Promise((ok, bad) => { resolve = ok; reject = bad; });
+        nnStartup = { promise, resolve, reject, timer: setTimeout(() => failNN('加载超时'), 120000) };
+        renderNNStatus();
+        try {
+            const worker = new Worker('nn_worker.js');
+            nnWorker = worker;
+            worker.onmessage = ({ data: m }) => {
+                if (worker !== nnWorker) return;
+                if (m.type === 'status') {
+                    if (m.phase === 'failed') failNN(m.message);
+                    else if (m.phase === 'ready' && nnStartup) {
+                        clearTimeout(nnStartup.timer);
+                        nnReady = true;
+                        nnStartup.resolve(worker);
+                        nnStartup = null;
+                        renderNNStatus();
+                    }
+                } else if (m.type === 'analysis' || m.type === 'suggestion' || m.type === 'searchAnalysis') {
+                    nnResolveJob(m);
+                } else if (nnTurn && m.id === nnTurn.id) {
+                    if (m.type === 'error') failNN(m.message);
+                    else if (m.type === 'result') {
+                        const turn = nnTurn;
+                        clearNNTurn();
+                        turn.finish({ data: m });
                     }
                 }
-                onResult({ data: { type: 'result', value: msg.value } });
             };
-            worker.onerror = function (err) {
-                console.error('xuantian worker error:', err && err.message);
-                nnFailNow('worker-error');
-            };
-            worker.postMessage({ state: stateCopy, id: myId, play: playKey });
-            if (!nnReady) nnStartRamp();
-            nnWatchdog = setTimeout(() => {
-                // 没就绪 = 首次那 8 MB（gzip 后的运行时 + 权重）没在 120 s 内到货：这一手交规则 AI，
-                // 但 Worker 还在后台下 ⇒ 竖起 nnRecoverNext，到货就自愈（已就绪后的"本手超时"不自愈，
-                // 那是这台机器真跑不动 1200 访问，不是网络问题）
-                nnRecoverNext = !nnReady;
-                nnFailNow(nnReady ? '本手超时' : '加载超时（模型没下完，多半是网络或被拦截）');
-            }, nnReady ? NN_HARD_WAIT_READY : NN_HARD_WAIT_LOAD);
-        });
+            worker.onerror = e => { if (worker === nnWorker) failNN(e.message || '推理 Worker 无法运行'); };
+            worker.postMessage({ warmup: true });
+        } catch (e) { failNN(e.message); }
+        return promise;
+    }
+
+    function enableNN() {
+        nnOptedIn = true;
+        nnDisabled = false;
+        nnWhy = '';
+        return getNNWorker();
+    }
+
+    function startNNTurn(id, state, finish, fallback) {
+        nnTurn = { id, finish, fallback, timer: setTimeout(() => failNN('本手推理超时'), 12000) };
+        try { nnWorker.postMessage({ id, state }); } catch (e) { failNN(e.message); }
     }
 
     // ---- 游戏状态 ----
@@ -1999,12 +1843,11 @@ self.onmessage = function(e) {
     const stats = {
         pvp: { wins: 0, losses: 0, draws: 0 },
         pve_expert: { wins: 0, losses: 0, draws: 0 },
-        pve_master: { wins: 0, losses: 0, draws: 0 },
         pve_tongxuan: { wins: 0, losses: 0, draws: 0 },
         p2p: { wins: 0, losses: 0, draws: 0 }
     };
 
-    // 难度：'expert'=规则搜索深度3, 'master'=神经网络 xuantian 02, 'tongxuan'=神经网络 xuantian 04（两者都由 nn_worker.js 落子，网络不可用时回规则 AI 深度4）
+    // 专家用规则搜索；通玄未就绪时由规则 AI 代打。
     let aiDifficulty = 'expert';
 
     /*
@@ -2276,6 +2119,7 @@ self.onmessage = function(e) {
         return '玩家' + (p + 1);
     }
     function updateUI() {
+        renderNNStatus();
         updateDifficultyLock();          // 落子后把难度按钮藏掉（只动 display，不碰进度条）
         renderSideSwitches();            // 先后手开关：跟着难度行一起藏，联机那边跟着房间/落子状态走
         stepDisplay.textContent = game.stepRemaining;
@@ -2401,7 +2245,7 @@ self.onmessage = function(e) {
         if (!statsText || !stats[key]) return;
         const s = stats[key];
         const modeLabel = game.mode === 'pve'
-            ? ({ expert: '专家', master: '大师', tongxuan: '通玄' }[aiDifficulty] || '专家')
+            ? ({ expert: '专家', tongxuan: '通玄' }[aiDifficulty] || '专家')
             : getModeLabel();
         statsText.textContent =
             `[${modeLabel}] 您 ${s.wins} 胜 - ${getOpponentLabel()} ${s.losses} 胜`;
@@ -2520,12 +2364,9 @@ self.onmessage = function(e) {
         game.aiThinking = false;
         game.resultRecorded = false;
         // 清空 worker 回调，防止旧任务的返回值影响新游戏
-        if (aiWorker) aiWorker.onmessage = null;
-        nnToken++;
-        clearTimeout(nnWatchdog);
-        nnAbort = null;
-        nnStopRamp();
-        if (nnWorker) { nnWorker.onmessage = null; nnWorker.onerror = null; }
+        if (aiWorker) { aiWorker.terminate(); aiWorker = null; }
+        ++nnToken;
+        clearNNTurn();
 
         // 复盘：新开局 = 新历史。棋盘此时已被重置，所以只能"收起面板"而不能还原旧局面。
         if (replay.active) { replay.active = false; replay.saved = null; hideReplayUI(); }
@@ -2545,7 +2386,8 @@ self.onmessage = function(e) {
         }
 
         if (game.mode === 'pve' && game.currentPlayer !== pveHumanIdx) {
-            setTimeout(() => aiTurn(), 100);
+            const turn = nnToken;
+            setTimeout(() => { if (turn === nnToken) aiTurn(); }, 100);
         }
     }
 
@@ -2678,7 +2520,8 @@ self.onmessage = function(e) {
         updateUI();
         drawBoard();
         if (game.mode === 'pve' && game.currentPlayer !== pveHumanIdx && !game.gameOver && !replay.active) {
-            setTimeout(() => aiTurn(), 100);
+            const turn = nnToken;
+            setTimeout(() => { if (turn === nnToken) aiTurn(); }, 100);
         }
     }
 
@@ -3016,7 +2859,7 @@ self.onmessage = function(e) {
      */
     function ensureSimEval(j) {
         const s = replay.sim, f = s.frames[j];
-        if (!f || nnDisabled) return;
+        if (!f || !nnOptedIn || nnDisabled) return;
         const e = s.cache.get(f.key);
         if (!e) return;
         const key = f.key, seq = replay.seq;
@@ -3249,7 +3092,7 @@ self.onmessage = function(e) {
         const w = rec.winner;
         const res = (w === 'draw' || w === null || w === undefined) ? '平' : (rec.selfIdx === w ? '胜' : '负');
         const head = rec.mode === 'pve'
-            ? ({ expert: '专家', master: '大师', tongxuan: '通玄' }[rec.difficulty] || '单人')
+            ? ({ expert: '专家', tongxuan: '通玄' }[rec.difficulty] || '单人')
             : (rec.mode === 'p2p' ? '联机' : '双人');
         return head + '·' + res;
     }
@@ -3302,7 +3145,7 @@ self.onmessage = function(e) {
 
     // 「复盘分析」唯一入口：默认看本模式最新一局存档；没有存档时才退回当局内存态
     function enterReplay() {
-        if (replay.active) return;
+        if (replay.active || game.aiThinking) return;
         recordReplayFrame();
         const list = loadReplayStore()[game.mode] || [];
         if (!list.length && replay.frames.length < 2) {
@@ -3404,6 +3247,11 @@ self.onmessage = function(e) {
         renderReplayPanel();
         drawBars();
         drawCurve();
+        if (!nnOptedIn || nnDisabled) {
+            rpRetry.textContent = nnDisabled ? '重试通玄分析' : '加载通玄分析';
+            rpRetry.style.display = '';
+            return;
+        }
         const states = replay.frames.map(f => f.state);
         let got = 0;
         // 整局判读的生命周期跟"这次任务"走，不跟 replay.seq 走：seq 每翻一手就 +1，
@@ -3432,6 +3280,7 @@ self.onmessage = function(e) {
         }).catch(err => {
             if (job !== replay.analyzeJob || !replay.active) return;
             setSub('整局判读失败：' + err.message);
+            rpRetry.textContent = '重试通玄分析';
             rpRetry.style.display = '';
             drawBars();
             drawCurve();
@@ -3462,7 +3311,7 @@ self.onmessage = function(e) {
     function requestSuggestion(state) {
         const k = replay.idx;                       // 方案 A：按帧号缓存，翻回旧帧直接取，不再重算
         const seq = replay.seq;
-        if (nnDisabled) {
+        if (!nnOptedIn || nnDisabled) {
             replay.sug = null;
             rpMoves.textContent = NN_NAME + ' 不可用：' + (nnWhy || '未加载');
             rpSugHead.textContent = NN_NAME + ' 首选';
@@ -3806,12 +3655,11 @@ self.onmessage = function(e) {
     if (rpSim) rpSim.addEventListener('click', toggleSim);
     if (rpExit) rpExit.addEventListener('click', exitReplay);
     if (rpRetry) rpRetry.addEventListener('click', () => {
-        if (nnDisabled) {                       // 面板里也能重试一次加载，不用退回难度按钮
-            if (nnWorker) nnWorker.terminate();
-            nnWorker = null; nnLoading = null; nnDisabled = false; nnReady = false; nnAlive = false; nnWhy = null;
-        }
+        enableNN().catch(() => {});
+        gotoFrame(replay.idx);
         refreshAnalysis();
     });
+    document.getElementById('nnRetry').addEventListener('click', () => enableNN().catch(() => {}));
     const rpSetView = (i) => { replay.selfIdx = i; renderReplayPanel(); drawBars(); };
     if (rpViewRed) rpViewRed.addEventListener('click', () => rpSetView(0));
     if (rpViewBlue) rpViewBlue.addEventListener('click', () => rpSetView(1));
@@ -3830,7 +3678,7 @@ self.onmessage = function(e) {
 
     function setAIProgress(value) {
         if (!aiProgressBar) return;
-        if (game.mode !== 'pve' || isNNDiff(aiDifficulty)) {
+        if (game.mode !== 'pve' || value === null) {
             aiProgressBar.style.display = 'none';
             aiProgressFill.style.width = '0%';
             return;
@@ -3840,18 +3688,18 @@ self.onmessage = function(e) {
     }
 
     function aiTurn() {
-        if (game.gameOver || game.aiThinking) return;
+        if (game.mode !== 'pve' || game.currentPlayer === pveHumanIdx || replay.active || game.gameOver || game.aiThinking) return;
+        const id = ++nnToken;
+        let resolved = false;
         game.aiThinking = true;
         clearPendingPlayerInput();
-        statusMessage.textContent = '🤔 AI 思考中...';
+        const searchDepth = isNNDiff(aiDifficulty) ? 4 : 3;
+        const useNN = isNNDiff(aiDifficulty) && nnReady;
         updateUI();
         drawBoard();
-        setAIProgress(0.02);
-
-        const searchDepth = (aiDifficulty === 'expert') ? 3 : 4;
-        // 大师/通玄都走网络（各用一份权重，见 startNNTurn 的 play），拿不到网络时统一回规则 AI 深度 4。
-        // 专家 = 规则 AI 深度 3，永远不碰 Worker ⇒ 也不会下载那 19 MB。
-        const useNN = isNNDiff(aiDifficulty) && !nnDisabled;
+        statusMessage.textContent = useNN ? '通玄思考中…'
+            : isNNDiff(aiDifficulty) ? '规则 AI 代打中…' : 'AI 思考中…';
+        setAIProgress(useNN ? null : 0.02);
         const stateCopy = JSON.parse(JSON.stringify({
             board: game.board,
             players: game.players,
@@ -3868,13 +3716,14 @@ self.onmessage = function(e) {
         }));
 
         const handle = function(e) {
+            if (id !== nnToken || resolved) return;
             const msg = e.data;
             // 处理进度更新
             if (msg && msg.type === 'progress') {
                 setAIProgress(msg.value);
                 return;
             }
-            // 处理结果
+            resolved = true;
             setAIProgress(null);
             const bestAction = (msg && msg.type === 'result') ? msg.value : msg;
             if (!bestAction) {
@@ -3931,18 +3780,20 @@ self.onmessage = function(e) {
         };
 
         const runClassic = function() {
+            if (id !== nnToken || resolved) return;
+            if (isNNDiff(aiDifficulty)) statusMessage.textContent = "规则 AI 代打中…";
+            setAIProgress(0.02);
             const worker = getAIWorker();
             worker.onmessage = handle;
             worker.onerror = function(err) {
                 console.error('AI Worker error:', err);
-                game.aiThinking = false;
-                endTurn();
+                handle({ data: null });
             };
             worker.postMessage({ state: stateCopy, depth: searchDepth });
         };
 
         if (useNN) {
-            startNNTurn(stateCopy, handle, runClassic);
+            startNNTurn(id, stateCopy, handle, runClassic);
         } else {
             runClassic();
         }
@@ -3952,19 +3803,22 @@ self.onmessage = function(e) {
     // ---- WebSocket 联机 ----
     function wsConnect(url) {
         if (ws) { ws.close(); ws = null; }
-        ws = new WebSocket(url);
+        const socket = ws = new WebSocket(url);
         ws.onopen = () => {
+            if (ws !== socket) return;
             wsConnected = true;
             p2pStatus.textContent = '🟢 已连接服务器';
             p2pStatus.style.color = '#5cb85c';
         };
         ws.onmessage = (e) => {
+            if (ws !== socket) return;
             try {
                 const msg = JSON.parse(e.data);
                 handleWSMessage(msg);
             } catch(err) {}
         };
         ws.onclose = () => {
+            if (ws !== socket) return;
             wsConnected = false;
             ws = null;
             if (game.mode === 'p2p') {
@@ -3973,6 +3827,7 @@ self.onmessage = function(e) {
             }
         };
         ws.onerror = () => {
+            if (ws !== socket) return;
             p2pStatus.textContent = '❌ 连接失败，请检查服务器';
             p2pStatus.style.color = '#ff6b6b';
             wsConnected = false;
@@ -4135,7 +3990,7 @@ self.onmessage = function(e) {
         else if (msg.type === 'joined') {
             wsRoomCode = msg.roomCode;
             wsPlayerIndex = 1;
-            p2pStatus.textContent = '✅ 已加入房间 ' + msg.roomCode;
+            p2pStatus.textContent = '✅ 已加入房间 ' + msg.roomCode + (msg.opponentName ? ' · 对手：' + msg.opponentName : '');
             p2pStatus.style.color = '#5cb85c';
             copyRoomCodeBtn.style.display = 'none';
             game.mode = 'p2p';
@@ -4147,7 +4002,7 @@ self.onmessage = function(e) {
         }
         else if (msg.type === 'opponent_joined') {
             wsOpponentJoined = true;       // 房主这才算"两边都在"：先后手开关从这一刻起可用
-            p2pStatus.textContent = '✅ 对手已加入！游戏开始 · ' + mySideText();
+            p2pStatus.textContent = '✅ 对手已加入！游戏开始 · ' + mySideText() + (msg.opponentName ? ' · 对手：' + msg.opponentName : '');
             p2pStatus.style.color = '#5cb85c';
             // 服务器只把消息转给对方，房主自己收不到回音 ⇒ 这里必须主动刷一次，
             // 否则"两边都到了"这个事实要等到下一次 updateUI 才落到开关的显示上（开关会一直不出现）。
@@ -4416,26 +4271,11 @@ self.onmessage = function(e) {
             if (replay.active) exitReplay();
             diffBtns.forEach(b => b.classList.remove('active'));
             btn.classList.add('active');
+            const changed = aiDifficulty !== btn.dataset.diff;
             aiDifficulty = btn.dataset.diff;
-            if (isNNDiff(aiDifficulty)) {
-                if (nnDisabled) {                 // 上一次失败过：点这一档即重试一次加载
-                    if (nnWorker) nnWorker.terminate();
-                    nnWorker = null; nnLoading = null; nnDisabled = false; nnReady = false; nnAlive = false; nnWhy = null;
-                }
-                setAIProgress(null);              // 走网络的档位不显示进度条（NN 用时间预算，没有可比的进度）
-                // 提前开始取权重，别卡在 AI 回合。两档共用同一个 Worker（换档不重建 ⇒ 已下的不再下），
-                // warmup 带 play：Worker 里 ensurePlay 幂等，已经加载过就是空操作。
-                getNNWorker().then(w => {
-                    if (!w || !isNNDiff(aiDifficulty)) return;
-                    w.postMessage({ warmup: true, play: aiDifficulty });
-                    if (nnReady && nnInfo) nnBadge(nnTierText(nnInfo), 'tx-ok');   // 徽章换成这一档的名字
-                });
-            } else {
-                nnBadge('未启用', '');            // nnBadge 内部会隐藏 tongxuanInfo
-                setAIProgress(0);                 // 专家显示进度条
-                if (nnWorker) { nnWorker.terminate(); nnWorker = null; }
-                nnLoading = null; nnDisabled = false; nnReady = false; nnInfo = null;
-            }
+            if (isNNDiff(aiDifficulty)) enableNN().catch(() => {});
+            if (changed) resetGame(false);
+            renderNNStatus();
         });
     });
 
@@ -4577,6 +4417,28 @@ self.onmessage = function(e) {
         document.getElementById('closeRulesBtn').addEventListener('click', () => overlay.remove());
         overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
     }
+
+    const accountLabel = document.getElementById('accountLabel');
+    const accountLogin = document.getElementById('accountLogin');
+    const accountLogout = document.getElementById('accountLogout');
+    async function refreshAccount() {
+        try {
+            const response = await fetch('/auth/me', { cache: 'no-store' });
+            if (!response.ok) return;
+            const { enabled, user } = await response.json();
+            accountLabel.textContent = user ? user.username : '';
+            accountLabel.hidden = !user;
+            accountLogin.hidden = !enabled || !!user;
+            accountLogout.hidden = !user;
+        } catch { /* Account service failure does not block the game. */ }
+    }
+    accountLogout.addEventListener('click', async () => {
+        try {
+            const response = await fetch('/auth/logout', { method: 'POST' });
+            if (response.ok) location.reload();
+        } catch { /* Leave the account UI in place and allow retry. */ }
+    });
+    refreshAccount();
 
     // ---- 启动 ----
     // 注意：需要在 #p2pRoomPanel 隐藏的状态下初始化

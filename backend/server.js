@@ -1,8 +1,54 @@
 const { WebSocketServer } = require('ws');
 const http = require('http');
 
-const server = http.createServer();
-const wss = new WebSocketServer({ server });
+const { randomInt } = require('node:crypto');
+const { createAuth } = require('./auth');
+const PORT = Number(process.env.PORT ?? 3400);
+const HOST = process.env.HOST || '127.0.0.1';
+const origin = new URL(process.env.PUBLIC_ORIGIN || 'http://127.0.0.1:' + PORT).origin;
+const auth = createAuth({
+  origin, authOrigin: process.env.XUANTIAN_AUTH_ORIGIN || 'https://www.xuantiangame.com',
+  clientId: process.env.XUANTIAN_CLIENT_ID || 'siege', secret: process.env.XUANTIAN_CLIENT_SECRET,
+  callback: process.env.XUANTIAN_REDIRECT_URI || origin + '/auth/callback'
+});
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, origin);
+    if (await auth.handle(req, res, url)) return;
+    if (req.method === 'GET' && url.pathname === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return;
+    }
+    res.writeHead(404); res.end();
+  } catch {
+    if (!res.headersSent) res.writeHead(503);
+    res.end();
+  }
+});
+const wss = new WebSocketServer({ noServer: true, maxPayload: 65536, perMessageDeflate: false });
+let upgrading = 0;
+server.on('upgrade', async (req, socket, head) => {
+  if (req.url !== '/ws' || req.headers.origin !== origin || wss.clients.size + upgrading >= 256) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return;
+  }
+  upgrading++;
+  const onError = () => socket.destroy();
+  socket.on('error', onError);
+  try {
+    const user = await auth.verifiedUser(req);
+    if (!socket.destroyed) {
+      socket.removeListener('error', onError);
+      wss.handleUpgrade(req, socket, head, ws => { ws.user = user; wss.emit('connection', ws); });
+    }
+  } catch { socket.destroy(); } finally { upgrading--; }
+});
+const heartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.alive) ws.terminate();
+    else { ws.alive = false; ws.ping(); }
+  }
+}, 30000);
+heartbeat.unref();
 
 const rooms = new Map();
 const CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -10,13 +56,13 @@ const CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 function generateRoomCode() {
   let code = '';
   for (let i = 0; i < 5; i++) {
-    code += CHARS[Math.floor(Math.random() * CHARS.length)];
+    code += CHARS[randomInt(CHARS.length)];
   }
   return code;
 }
 
 function send(ws, data) {
-  if (ws && ws.readyState === 1) {
+  if (ws && ws.readyState === 1 && ws.bufferedAmount < 256 * 1024) {
     ws.send(JSON.stringify(data));
   }
 }
@@ -55,12 +101,19 @@ function leaveRoom(ws) {
 wss.on('connection', (ws) => {
   ws.currentRoom = null;
   ws.playerIndex = null;
-
+  ws.alive = true;
+  ws.on('pong', () => { ws.alive = true; });
+  ws.on('error', () => ws.terminate());
+  let windowStart = Date.now(), messages = 0;
   ws.on('message', (raw) => {
+    if (Date.now() - windowStart >= 10000) { windowStart = Date.now(); messages = 0; }
+    if (++messages > 100) { ws.close(1008, 'Too many messages'); return; }
     try {
       const msg = JSON.parse(raw.toString());
 
+      if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'create') {
+        leaveRoom(ws);
         let code;
         do {
           code = generateRoomCode();
@@ -84,13 +137,14 @@ wss.on('connection', (ws) => {
       }
 
       if (msg.type === 'join') {
-        const code = msg.roomCode?.toUpperCase();
+        const code = typeof msg.roomCode === 'string' && msg.roomCode.toUpperCase();
 
         if (!code || !rooms.has(code)) {
           send(ws, { type: 'error', message: '房间不存在' });
           return;
         }
 
+        if (ws.currentRoom === code) return;
         const room = rooms.get(code);
 
         if (room.players.length >= 2) {
@@ -98,6 +152,7 @@ wss.on('connection', (ws) => {
           return;
         }
 
+        leaveRoom(ws);
         room.players.push({ ws, playerIndex: 1 });
 
         ws.currentRoom = code;
@@ -106,12 +161,13 @@ wss.on('connection', (ws) => {
         send(ws, {
           type: 'joined',
           roomCode: code,
-          playerIndex: 1
+          playerIndex: 1,
+          opponentName: room.players[0].ws.user?.username || null
         });
 
         const host = room.players.find(p => p.playerIndex === 0);
         if (host) {
-          send(host.ws, { type: 'opponent_joined' });
+          send(host.ws, { type: 'opponent_joined', opponentName: ws.user?.username || null });
         }
 
         if (room.state) {
@@ -134,6 +190,10 @@ wss.on('connection', (ws) => {
 
       const room = rooms.get(ws.currentRoom);
 
+      if (msg.type === 'sync_request') {
+        if (room.state) send(ws, { type: 'sync', state: room.state });
+        return;
+      }
       if (msg.type === 'sync') {
         if (msg.state) {
           room.state = msg.state;
@@ -159,9 +219,7 @@ wss.on('connection', (ws) => {
         return;
       }
 
-    } catch (e) {
-      console.error('消息解析错误:', e);
-    }
+    } catch { /* Ignore malformed client packets. */ }
   });
 
   ws.on('close', () => {
@@ -169,5 +227,4 @@ wss.on('connection', (ws) => {
   });
 });
 
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log('服务器已启动，端口:', PORT));
+server.listen(PORT, HOST, () => console.log('Siege listening on', server.address().port));

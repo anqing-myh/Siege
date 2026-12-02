@@ -1,0 +1,19 @@
+[Unit]
+Description=Siege multiplayer and account service
+After=network.target
+
+[Service]
+Type=simple
+User=www
+Group=www
+WorkingDirectory=/www/wwwroot/siege.xuantiangame.com/backend
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/siege/siege.env
+ExecStart=/www/server/nodejs/v26.13.1/bin/node server.js
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
