@@ -130,4 +130,6 @@ systemctl restart siege.service
 
 围城按用户 ID 入库，通过已有 Siege 客户端密钥异步同步主站 `POST /api/game/siege/matches`。游客不入库；仅人机和联机，胜负按完整合法棋局计算。人机是在浏览器对战，重放只能证明走法合法，不能证明电脑实际走了这些棋；不用于天梯。联机使用服务器权威盘面。围城个人主页按专家、通玄、联机分别展示累计统计与最近 20 局，各保存最近 3 局完整棋谱。本地双人不记战绩。已有账号战绩自动按难度拆分；此前已滚动清除的完整棋谱不能恢复。旧本地账号战绩不自动导入。
 
-给主站：上报 `season=alltime`、`ratingDelta=0`，`players[].details` 包含 `mode`（pve/p2p）、`difficulty`（专家/通玄代码或 null）、`playedAt`（Unix 毫秒）、`plies`、`side`、`verification`（legal-replay/server）。用主站数据库中本用户 Siege 的赛季结果，按 mode 与 difficulty 分为 pve/expert、pve/tongxuan、p2p/null 三组，汇总胜负平，再分别按 playedAt 取最近 20 条；查询只返回当前登录用户的数据。已有上报 API 无需改，主站需新增围城档案卡及近期数据查询，围城当前先显示 1200；主站现有普通游戏默认 1000，需给 siege/alltime 配置 1200 并照顾此前零分记录建出的 1000 档案。不要把上述休闲局纳入未来天梯评分。
+围城的登录态 `GET /auth/records` 返回 `modes.<模式>.recent[]`，每条包括 `outcome`（win/loss/draw）、`ratingDelta`、`selfArea`（己方）及 `opponentArea`（对手）。天梯尚未开放，人机和联机房间均为 0 分；终局面积独立于棋谱保存。旧账号战绩从尚存的合法棋谱补齐面积，没有棋谱的显示「—」。此前已上报到主站的记录不重发，主站旧记录可能仍缺面积。
+
+给主站：继续上报 `season=alltime`，`players[]` 含 `outcome` 和 `ratingDelta`；`players[].details` 包含 `mode`（pve/p2p）、`difficulty`（expert/tongxuan 或 null）、`playedAt`（Unix 毫秒）、`plies`、`side`、`verification`（legal-replay/server）、`selfArea`、`opponentArea`。用主站数据库中本用户 Siege 的赛季结果，按 mode 与 difficulty 分为 pve/expert、pve/tongxuan、p2p/null 三组，汇总胜负平，再分别按 playedAt 取最近 20 条；查询只返回当前登录用户的数据。面积按己方在前显示，大红小蓝、相等中性色，旧记录缺面积显示「—」。已有上报 API 无需改，主站需新增围城档案卡及近期数据查询，围城当前先显示 1200；主站现有普通游戏默认 1000，需给 siege/alltime 配置 1200 并照顾此前零分记录建出的 1000 档案。不要把上述休闲局纳入未来天梯评分。

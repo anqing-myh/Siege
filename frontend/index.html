@@ -381,8 +381,13 @@
         .profile-section h3 { margin: 0 0 3px; font-size: 17px; }
         .profile-section p { font-size: 12px; }
         .recent-matches { list-style: none; margin: 10px 0 0; padding: 0; }
-        .recent-matches li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+        .recent-matches li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 0; border-top: 1px solid var(--line); }
         .recent-matches time { margin-left: auto; font-size: 12px; color: var(--muted); text-align: right; }
+        .match-metrics { display: inline-flex; gap: 12px; white-space: nowrap; font-size: 12px; color: var(--muted); }
+        .match-area, .match-delta { font-variant-numeric: tabular-nums; }
+        .match-area b { font-weight: 600; }
+        .match-area .area-high { color: #f0a8a2; }
+        .match-area .area-low { color: #a4c7f5; }
         .match-result { min-width: 28px; text-align: center; border-radius: 6px; background: #d6b77d18; color: var(--gold-light); font-weight: 600; }
         .match-result.win { background: #9dc49422; color: #b7d7a9; }
         .match-result.loss { background: #ed85801a; color: #f0a8a2; }
@@ -2934,8 +2939,10 @@ self.onmessage = function(e) {
                 return;
             }
             const key = getStatsKey();
+            const selfIdx = localIdx();
             const rec = { ts: Date.now(), mode: game.mode, difficulty: game.mode === 'pve' ? aiDifficulty : null,
-                winner: game.winner, selfIdx: localIdx() };
+                winner: game.winner, selfIdx, ratingDelta: 0,
+                selfArea: game.players[selfIdx].regionSize, opponentArea: game.players[1 - selfIdx].regionSize };
             const history = loadGuestHistory();
             history[key] = [rec, ...history[key]].slice(0, 20);
             writeLocal('siege.history', history);
@@ -4686,19 +4693,46 @@ self.onmessage = function(e) {
         list.replaceChildren();
         for (const rec of recent) {
             const row = document.createElement('li');
-            const [mode, result] = gameTag(0, rec).split('·');
+            const [mode, fallbackResult] = gameTag(0, rec).split('·');
+            const result = ({ win: '胜', loss: '负', draw: '平' })[rec.outcome] || fallbackResult;
             const badge = document.createElement('span');
             badge.className = 'match-result ' + (result === '胜' ? 'win' : result === '负' ? 'loss' : '');
             badge.textContent = result;
             const label = document.createElement('span');
-            label.textContent = rec.mode === 'pve' ? '人机 · ' + mode : rec.mode === 'p2p' ? '联机对战' : '本地双人';
+            label.textContent = rec.mode === 'pve' ? '人机 · ' + mode : '联机对战';
+            const metrics = document.createElement('span');
+            metrics.className = 'match-metrics';
+            const area = document.createElement('span');
+            area.className = 'match-area';
+            const { selfArea, opponentArea } = rec;
+            if (Number.isInteger(selfArea) && Number.isInteger(opponentArea)) {
+                area.setAttribute('aria-label', '终局面积：己方 ' + selfArea + ' 格，对手 ' + opponentArea + ' 格');
+                area.title = '终局面积（己方在前）';
+                area.append('面积 ');
+                for (const [idx, value] of [selfArea, opponentArea].entries()) {
+                    if (idx === 1) area.append('：');
+                    const other = idx === 0 ? opponentArea : selfArea;
+                    const number = document.createElement('b');
+                    number.className = value > other ? 'area-high' : value < other ? 'area-low' : '';
+                    number.textContent = value;
+                    area.append(number);
+                }
+            } else {
+                area.textContent = '面积 —';
+                area.title = '该对局没有终局面积记录';
+            }
+            const delta = document.createElement('span');
+            delta.className = 'match-delta';
+            const change = rec.mode === 'pve' ? 0 : (rec.ratingDelta ?? 0);
+            delta.textContent = '天梯 ' + (change > 0 ? '+' : '') + change;
+            metrics.append(area, delta);
             const time = document.createElement('time');
             const date = new Date(rec.ts);
             if (Number.isFinite(date.getTime())) {
                 time.dateTime = date.toISOString();
                 time.textContent = dateFormat.format(date);
             }
-            row.append(badge, label, time);
+            row.append(badge, label, metrics, time);
             list.append(row);
         }
         document.getElementById('profileEmpty').hidden = recent.length > 0 || (account && !selected);

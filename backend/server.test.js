@@ -4,6 +4,10 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const WebSocket = require('ws');
 const { createHash } = require('node:crypto');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { DatabaseSync } = require('node:sqlite');
 const { E, replay } = require('./matches');
 const { openRecords } = require('./records');
 const { createAuth } = require('./auth');
@@ -152,7 +156,7 @@ test('registration starts a browser-bound authorization flow at the main site', 
 });
 
 
-test('account summaries keep 20 displayed results and three replays per mode; outbox retries', async t => {
+function sampleMatch() {
   const st = E.newGame(), actions = [];
   let end;
   while (!end) {
@@ -161,6 +165,11 @@ test('account summaries keep 20 displayed results and three replays per mode; ou
     E.applyAction(st, st.currentPlayer, action);
     end = E.terminalInfo(st);
   }
+  return { actions, end };
+}
+
+test('account summaries keep 20 displayed results and three replays per mode; outbox retries', async t => {
+  const { actions, end } = sampleMatch();
   assert.deepEqual(replay(actions), end);
   assert.equal(replay(actions.slice(0, -1)), null);
   assert.equal(replay([...actions, 0]), null);
@@ -172,7 +181,7 @@ test('account summaries keep 20 displayed results and three replays per mode; ou
     return 201;
   }, () => now);
   t.after(() => records.close());
-  const base = { mode: 'pve', difficulty: 'expert', actions, winner: end.winner,
+  const base = { mode: 'pve', difficulty: 'expert', actions, end,
     players: [{ userId: 'player', side: 0 }, { side: 1 }], verification: 'legal-replay' };
   for (let i = 0; i < 22; i++) {
     now++;
@@ -191,6 +200,7 @@ test('account summaries keep 20 displayed results and three replays per mode; ou
     assert.equal(bucket.recent.length, 20);
     assert.equal(bucket.recent.filter(x => x.blob).length, 3);
     assert.ok(bucket.recent.every(x => x.mode === 'pve' && x.difficulty === difficulty));
+    assert.ok(bucket.recent.every(x => x.ratingDelta === 0 && x.selfArea === end.s0 && x.opponentArea === end.s1));
   }
   assert.equal(profile.p2p.recent.length, 1);
   assert.equal(records.profile('other').pve_expert.recent.length, 0);
@@ -202,4 +212,57 @@ test('account summaries keep 20 displayed results and three replays per mode; ou
   assert.equal(sent.length, 45);
   assert.equal(new Set(sent.map(x => x.matchId)).size, 45);
   assert.ok(sent.every(x => x.players.length === 1 && x.players[0].ratingDelta === 0));
+  assert.ok(sent.every(x => x.players[0].details.selfArea === end.s0 && x.players[0].details.opponentArea === end.s1));
+});
+
+test('online results use each account’s perspective in history and on the main site', async t => {
+  const sent = [];
+  const records = openRecords(':memory:', async payload => { sent.push(payload); return 201; });
+  t.after(() => records.close());
+  const { actions, end } = sampleMatch();
+  assert.notEqual(end.s0, end.s1);
+  records.save({ id: 'room', mode: 'p2p', actions, end, verification: 'server',
+    players: [{ userId: 'blue', side: 1 }, { userId: 'red', side: 0 }] });
+  await records.flush();
+  for (const [userId, side, selfArea, opponentArea] of [['blue', 1, end.s1, end.s0], ['red', 0, end.s0, end.s1]]) {
+    const [row] = records.profile(userId).p2p.recent;
+    const result = sent[0].players.find(p => p.userId === userId);
+    const outcome = end.winner === side ? 'win' : 'loss';
+    assert.deepEqual([row.selfArea, row.opponentArea, row.ratingDelta, row.outcome], [selfArea, opponentArea, 0, outcome]);
+    assert.deepEqual([result.details.selfArea, result.details.opponentArea, result.ratingDelta, result.outcome],
+      [selfArea, opponentArea, 0, outcome]);
+  }
+});
+
+test('existing database recovers areas only from retained replays and reopens cleanly', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'siege-records-'));
+  const file = join(dir, 'matches.sqlite');
+  const { actions, end } = sampleMatch();
+  const outcome = end.winner === 'draw' ? 'draw' : end.winner === 1 ? 'win' : 'loss';
+  try {
+    const old = new DatabaseSync(file);
+    try {
+      old.exec(`CREATE TABLE finished (
+        id TEXT PRIMARY KEY, mode TEXT NOT NULL, difficulty TEXT, ts INTEGER NOT NULL,
+        winner TEXT NOT NULL, plies INTEGER NOT NULL
+      );
+      CREATE TABLE history (
+        user_id TEXT NOT NULL, match_id TEXT NOT NULL REFERENCES finished(id), mode TEXT NOT NULL,
+        ts INTEGER NOT NULL, side INTEGER NOT NULL, outcome TEXT NOT NULL, actions TEXT,
+        PRIMARY KEY (user_id, match_id)
+      );`);
+      for (const [id, ts, saved] of [['retained', 2, JSON.stringify(actions)], ['pruned', 1, null]]) {
+        old.prepare('INSERT INTO finished VALUES (?, ?, ?, ?, ?, ?)').run(id, 'pve', 'expert', ts, String(end.winner), actions.length);
+        old.prepare('INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?)').run('player', id, 'pve', ts, 1, outcome, saved);
+      }
+    } finally { old.close(); }
+    for (let i = 0; i < 2; i++) {
+      const current = openRecords(file);
+      try {
+        const [retained, pruned] = current.profile('player').pve_expert.recent;
+        assert.deepEqual([retained.selfArea, retained.opponentArea, retained.ratingDelta], [end.s1, end.s0, 0]);
+        assert.deepEqual([pruned.selfArea, pruned.opponentArea, pruned.ratingDelta], [null, null, 0]);
+      } finally { current.close(); }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

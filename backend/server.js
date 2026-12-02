@@ -61,7 +61,7 @@ async function handleRecords(req, res, url) {
   const end = replay(data.actions);
   if (!end) { json(res, 422, {}); return true; }
   saveRecord({ id: 'ai:' + user.id + ':' + data.id, mode: 'pve', difficulty: data.difficulty,
-    winner: end.winner, actions: data.actions, players: [{ userId: user.id, side: data.side }],
+    end, actions: data.actions, players: [{ userId: user.id, side: data.side }],
     verification: 'legal-replay' });
   json(res, 200, { modes: records.profile(user.id) });
   return true;
@@ -294,7 +294,7 @@ wss.on('connection', (ws) => {
           room.board.currentPlayer = side;
           room.board.turnCount = count;
           try {
-            saveRecord({ id: room.id, mode: 'p2p', winner: room.end.winner, actions: room.actions,
+            saveRecord({ id: room.id, mode: 'p2p', end: room.end, actions: room.actions,
               players: room.players.map(p => ({ userId: p.ws.user?.id,
                 side: room.hostBlue ? 1 - p.playerIndex : p.playerIndex })), verification: 'server' });
           } catch (e) {
