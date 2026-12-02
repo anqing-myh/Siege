@@ -391,9 +391,12 @@
         .profile-stat { margin: 0; padding: 14px 16px; border-radius: 13px; border: 1px solid var(--line); background: #151c17; }
         .profile-stat dt { color: var(--muted); font-size: 12px; }
         .profile-stat dd { margin: 3px 0 0; color: var(--text); font-size: clamp(19px, 3vw, 27px); font-weight: 600; font-variant-numeric: tabular-nums; }
-        .profile-rating { border-color: #d6b77d55; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+        .profile-overview { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 10px; }
+        .profile-overview > .profile-stat { min-width: 0; }
+        .profile-rating { border-color: #d6b77d55; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
         .profile-rating dl { margin: 0; }
         .profile-rating dd { color: var(--gold-light); }
+        .profile-total { display: grid; align-content: center; }
         .profile-stat small { font-size: 11px; font-weight: 400; color: var(--muted); display: block; }
         .profile-section { padding: clamp(16px, 3vw, 25px); background: #161d18; }
         .profile-section h3 { margin: 0 0 3px; font-size: 17px; }
@@ -640,11 +643,13 @@
                 <p id="profileScope" role="status" hidden></p>
             </div>
         </header>
-        <div class="profile-stat profile-rating">
-            <dl><dt>天梯分数</dt><dd><span id="profileRating">—</span><small>联机天梯 · 初始 1200 分</small></dd></dl>
-            <a class="siege-action" href="#leaderboard">天梯排行榜</a>
+        <div class="profile-overview">
+            <div class="profile-stat profile-rating">
+                <dl><dt>天梯分数</dt><dd><span id="profileRating">—</span><small>联机天梯 · 初始 1200 分</small></dd></dl>
+                <a class="siege-action" href="#leaderboard">天梯排行榜</a>
+            </div>
+            <dl class="profile-stat profile-total"><dt>全部对局</dt><dd id="statAllGames">—</dd></dl>
         </div>
-        <dl class="profile-stat"><dt>全部对局 · 平均终局面积差</dt><dd><span id="statAllArea">—</span><small id="statAllAreaNote"></small></dd></dl>
         <section class="profile-section" aria-labelledby="profileModeTitle">
             <h3 id="profileModeTitle">对局统计</h3>
             <div class="header-actions" id="historyModes" role="group" aria-label="战绩模式" style="justify-content:start;margin-top:12px">
@@ -4697,10 +4702,11 @@ self.onmessage = function(e) {
         const selected = accountRecords?.[historyMode];
         const { wins, losses, draws } = selected?.totals ?? { wins: 0, losses: 0, draws: 0 };
         const games = wins + losses + draws;
-        const all = accountSummary;
         document.getElementById('profileRating').textContent = accountSummary?.rating ?? '—';
-        document.getElementById('statAllArea').textContent = areaLabel(all?.averageAreaDiff);
-        document.getElementById('statAllAreaNote').textContent = all?.areaGames ? '己方减对手 · 按有终局面积的 ' + all.areaGames + ' 局计算' : '';
+        document.getElementById('statAllGames').textContent = accountRecords ? RECORD_MODES.reduce((sum, mode) => {
+            const totals = accountRecords[mode]?.totals;
+            return sum + (totals ? totals.wins + totals.losses + totals.draws : 0);
+        }, 0) : '—';
         document.getElementById('profileName').textContent = player.username;
         const profileStatus = document.getElementById('profileScope');
         profileStatus.textContent = recordsProblem ? '暂时无法刷新账号战绩，请稍后重试。'
