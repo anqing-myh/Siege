@@ -176,7 +176,7 @@ function armTurn(room, ms = TURN_MS) {
 }
 function settle(room, end, reason = null, tell = true) {
   if (room.end) return;
-  if (reason === 'resign' || reason === 'timeout') {
+  if (reason === 'resign' || reason === 'timeout' || reason === 'disconnect') {
     end = { ...end, ...forfeitedAreas(room.board, end.winner) };
   }
   room.end = end;

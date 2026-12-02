@@ -10,7 +10,7 @@ const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const http = require('node:http');
 const { E, replay, forfeitedAreas } = require('./matches');
-const { openRecords } = require('./records');
+const { openRecords, eloDelta } = require('./records');
 const { createAuth } = require('./auth');
 
 function inbox(ws) {
@@ -279,6 +279,33 @@ test('forfeit awards one cell to the loser and excludes sealed-off cells from th
   assert.deepEqual(forfeitedAreas(state, 0), { s0: 45, s1: 1 });
 });
 
+test('area-weighted Elo rewards larger wins without changing draw or zero-floor rules', () => {
+  for (const [areaDiff, delta] of [[2, 17], [20, 22], [44, 30], [47, 31]]) {
+    assert.equal(eloDelta(1200, 1200, 1, areaDiff), delta);
+    assert.equal(eloDelta(1200, 1200, 0, areaDiff), -delta);
+  }
+  assert.equal(eloDelta(1000, 1200, 0.5, 47), eloDelta(1000, 1200, 0.5));
+  assert.equal(eloDelta(5, 0, 0, 47), -5);
+  assert.equal(eloDelta(0, 5, 1, 47), 5);
+});
+
+test('opening an existing ladder leaves saved ratings intact', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'siege-elo-'));
+  const file = join(dir, 'matches.sqlite');
+  try {
+    const old = new DatabaseSync(file);
+    try {
+      old.exec(`CREATE TABLE ladder (user_id TEXT PRIMARY KEY, username TEXT NOT NULL, rating INTEGER NOT NULL);
+        INSERT INTO ladder VALUES ('red', 'Red', 1216), ('blue', 'Blue', 1184);`);
+    } finally { old.close(); }
+    const records = openRecords(file);
+    try {
+      assert.equal(records.rating('red'), 1216);
+      assert.equal(records.rating('blue'), 1184);
+    } finally { records.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('authenticated queue, reconnect and resignation settle a single ranked match', { timeout: 15000 }, async t => {
   const upstream = http.createServer(async (req, res) => {
     const parts = [];
@@ -365,12 +392,12 @@ test('authenticated queue, reconnect and resignation settle a single ranked matc
   assert.equal(done.finishReason, 'resign');
   assert.equal(done.state.players[done.state.winner].regionSize, 48);
   assert.equal(done.state.players[1 - done.state.winner].regionSize, 1);
-  assert.deepEqual(Object.values(done.ratingChanges).sort((a, b) => a - b), [-16, 16]);
+  assert.deepEqual(Object.values(done.ratingChanges).sort((a, b) => a - b), [-31, 31]);
   await a.next('room_closed');
   const profile = await (await fetch(base + '/auth/records', { headers: { Cookie: cookieA } })).json();
-  assert.equal(profile.rating, 1216);
+  assert.equal(profile.rating, 1231);
   assert.equal(profile.averageAreaDiff, 47);
-  assert.equal(profile.modes.p2p.recent[0].ratingDelta, 16);
+  assert.equal(profile.modes.p2p.recent[0].ratingDelta, 31);
   assert.equal(profile.modes.p2p.recent[0].selfArea, 48);
   assert.equal(profile.modes.p2p.recent[0].opponentArea, 1);
   assert.equal(profile.modes.p2p.recent[0].blob.n, 2);
@@ -380,8 +407,32 @@ test('authenticated queue, reconnect and resignation settle a single ranked matc
   assert.equal(lost.modes.p2p.recent[0].opponentArea, 48);
   assert.deepEqual(lost.modes.p2p.recent[0].blob, profile.modes.p2p.recent[0].blob);
   const { players } = await (await fetch(base + '/auth/leaderboard')).json();
-  assert.deepEqual(players.map(p => [p.username, p.rating, p.games, p.wins]), [['Jade', 1216, 1, 1], ['Pine', 1184, 1, 0]]);
+  assert.deepEqual(players.map(p => [p.username, p.rating, p.games, p.wins]), [['Jade', 1231, 1, 1], ['Pine', 1169, 1, 0]]);
   assert.ok(players.every(p => !('userId' in p)));
+
+  a.send({ type: 'quick_match' });
+  await a.next('queue');
+  back.send({ type: 'quick_match' });
+  const [, nextRoom] = await Promise.all([a.next('matched'), back.next('matched')]);
+  await Promise.all([a.next('sync'), back.next('sync')]);
+  back.ws.terminate();
+  await a.next('opponent_disconnected');
+  assert.equal((await a.next('sync')).ready, false);
+  const reconnected = await dial(cookieB);
+  reconnected.send({ type: 'resume', roomCode: nextRoom.roomCode });
+  await reconnected.next('resumed');
+  assert.equal((await a.next('sync')).ready, true);
+  reconnected.ws.terminate();
+  const disconnected = await a.next('sync');
+  assert.equal(disconnected.finishReason, 'disconnect');
+  assert.equal(disconnected.state.players[disconnected.state.winner].regionSize, 48);
+  assert.equal(disconnected.state.players[1 - disconnected.state.winner].regionSize, 1);
+  const delta = eloDelta(1231, 1169, 1, 47);
+  assert.deepEqual(Object.values(disconnected.ratingChanges).sort((x, y) => x - y), [-delta, delta]);
+  const final = await (await fetch(base + '/auth/records', { headers: { Cookie: cookieA } })).json();
+  assert.equal(final.rating, 1231 + delta);
+  assert.equal(final.modes.p2p.recent[0].selfArea, 48);
+  assert.equal(final.modes.p2p.recent[1].ratingDelta, 31);
 });
 
 test('stored online replays may outlive the twenty-row recent list', () => {

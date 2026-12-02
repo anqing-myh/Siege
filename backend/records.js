@@ -3,8 +3,11 @@ const { compactReplay, replay } = require('./matches');
 const MODES = ['pve_expert', 'pve_tongxuan', 'p2p'];
 const INITIAL_RATING = 1200;
 
-function eloDelta(rating, opponent, score) {
-  const earned = Math.round(32 * (score - 1 / (1 + 10 ** ((opponent - rating) / 400))));
+function eloDelta(rating, opponent, score, areaDiff = 0) {
+  const expected = 1 / (1 + 10 ** ((opponent - rating) / 400));
+  const base = 32 * (score - expected);
+  const earned = score === 0.5 ? Math.round(base)
+    : Math.sign(base) * Math.round(Math.abs(base) * (1 + 0.02 * areaDiff));
   return Math.max(-rating, Math.min(opponent, earned));
 }
 
@@ -116,7 +119,8 @@ function openRecords(filename, publish, now = Date.now) {
       }
       const payload = { matchId: id, season: 'alltime', players: [] };
       const before = rated ? people.map(p => rating(p.userId)) : [];
-      const delta = rated ? eloDelta(before[0], before[1], winner === 'draw' ? 0.5 : Number(winner === people[0].side)) : 0;
+      const areaDiff = s0 === null || s1 === null ? 0 : Math.abs(s0 - s1);
+      const delta = rated ? eloDelta(before[0], before[1], winner === 'draw' ? 0.5 : Number(winner === people[0].side), areaDiff) : 0;
       const moves = actions.length ? JSON.stringify(actions) : null;
       for (const [i, { userId, side, username }] of people.entries()) {
         const outcome = winner === 'draw' ? 'draw' : winner === side ? 'win' : 'loss';
