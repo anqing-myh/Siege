@@ -9,7 +9,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const http = require('node:http');
-const { E, replay } = require('./matches');
+const { E, replay, forfeitedAreas } = require('./matches');
 const { openRecords } = require('./records');
 const { createAuth } = require('./auth');
 
@@ -269,6 +269,16 @@ test('existing database recovers areas only from retained replays and reopens cl
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('forfeit awards one cell to the loser and excludes sealed-off cells from the winner', () => {
+  const state = E.newGame();
+  assert.deepEqual(forfeitedAreas(state, 1), { s0: 1, s1: 48 });
+  for (let col = 0; col < 3; col++) E.placeWall(state, 0, col, E.WALL_DIRS.indexOf('bottom'));
+  E.placeWall(state, 0, 2, E.WALL_DIRS.indexOf('right'));
+  assert.deepEqual(E.computeRegions(state), [46, 46, false]);
+  assert.deepEqual(forfeitedAreas(state, 1), { s0: 1, s1: 45 });
+  assert.deepEqual(forfeitedAreas(state, 0), { s0: 45, s1: 1 });
+});
+
 test('authenticated queue, reconnect and resignation settle a single ranked match', { timeout: 15000 }, async t => {
   const upstream = http.createServer(async (req, res) => {
     const parts = [];
@@ -348,12 +358,20 @@ test('authenticated queue, reconnect and resignation settle a single ranked matc
   back.send({ type: 'leave' });
   const done = await a.next('sync');
   assert.equal(done.finishReason, 'resign');
+  assert.equal(done.state.players[done.state.winner].regionSize, 48);
+  assert.equal(done.state.players[1 - done.state.winner].regionSize, 1);
   assert.deepEqual(Object.values(done.ratingChanges).sort((a, b) => a - b), [-16, 16]);
   await a.next('room_closed');
   const profile = await (await fetch(base + '/auth/records', { headers: { Cookie: cookieA } })).json();
   assert.equal(profile.rating, 1216);
-  assert.equal(profile.averageAreaDiff, null);
+  assert.equal(profile.averageAreaDiff, 47);
   assert.equal(profile.modes.p2p.recent[0].ratingDelta, 16);
+  assert.equal(profile.modes.p2p.recent[0].selfArea, 48);
+  assert.equal(profile.modes.p2p.recent[0].opponentArea, 1);
+  const lost = await (await fetch(base + '/auth/records', { headers: { Cookie: cookieB } })).json();
+  assert.equal(lost.averageAreaDiff, -47);
+  assert.equal(lost.modes.p2p.recent[0].selfArea, 1);
+  assert.equal(lost.modes.p2p.recent[0].opponentArea, 48);
   const { players } = await (await fetch(base + '/auth/leaderboard')).json();
   assert.deepEqual(players.map(p => [p.username, p.rating, p.games, p.wins]), [['Jade', 1216, 1, 1], ['Pine', 1184, 1, 0]]);
   assert.ok(players.every(p => !('userId' in p)));

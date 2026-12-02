@@ -130,7 +130,7 @@ systemctl restart siege.service
 
 围城按用户 ID 入库，通过已有 Siege 客户端密钥异步同步主站 `POST /api/game/siege/matches`。游客不入库；本地双人不记战绩。人机是在浏览器对战，重放只能证明走法合法，不用于天梯。联机使用服务器权威盘面。个人主页按专家、通玄、联机分别展示累计统计与最近 20 局，各保存最近 3 局完整棋谱。已有账号战绩自动按难度拆分；已清除的棋谱不能恢复。
 
-围城的登录态 `GET /auth/records` 返回 `rating`、全模式 `averageAreaDiff`、`areaGames`，以及 `modes.<模式>` 下的分模式统计和最近对局。每条对局包括 `outcome`、`ratingDelta`、`selfArea`、`opponentArea` 和 `finishReason`。面积差为己方减对手，仅按有实际终局面积的局统计；无面积的旧局、认输、掉线和超时不计入面积平均。此前已上报主站的记录不重发。
+个人主页仅对玄天账号开放。登录态 `GET /auth/records` 返回 `rating`、全模式 `averageAreaDiff`、`areaGames`，以及 `modes.<模式>` 下的分模式统计和最近对局。每条对局包括 `outcome`、`ratingDelta`、`selfArea`、`opponentArea` 和 `finishReason`。认输或超时按服务器最后确认的棋盘结算：负方 1 格，胜方为 49 减双方都无法到达的封闭格数，再减负方的 1 格。面积差为己方减对手，有面积的对局（含按此规则结算的对局）都纳入平均。断线判负及无面积的旧局不参与面积平均，此前已上报主站的记录不重发。
 
 给主站：继续用 `season=alltime`，沿用现有上报格式。计分局的 `players[].ratingDelta` 为本局实际变化，`players[].details` 新增 `ranked`、`ratingAfter`（围城结算后分数；不计分则为 null）和 `finishReason`（正常终局为 null）。主站档案仍按 `mode/difficulty` 分三组。当前分建议取按实际比赛时间排序的最新计分局的 `details.ratingAfter`，没有时为 1200；不要用对局入库时间判断最新，也不要把旧休闲局重新计分。
 

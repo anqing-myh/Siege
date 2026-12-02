@@ -12,6 +12,13 @@ function replay(actions) {
   return end;
 }
 
+function forfeitedAreas(state, winner) {
+  const [s0, s1, separated] = E.computeRegions(state);
+  // Only count cells connected to a player on the committed board.
+  const remaining = s0 + (separated ? s1 : 0) - 1;
+  return winner === 0 ? { s0: remaining, s1: 1 } : { s0: 1, s1: remaining };
+}
+
 function view(state, hostBlue, end, preview) {
   const turn = state.currentPlayer;
   const players = state.players.map((p, i) => ({ ...p, regionSize: end ? (i ? end.s1 : end.s0) : 0 }));
@@ -56,4 +63,4 @@ function compactReplay(actions) {
     moves: Buffer.from(moves).toString('base64'), turns: Buffer.from(turns).toString('base64') };
 }
 
-module.exports = { E, replay, view, readPreview, compactReplay };
+module.exports = { E, replay, forfeitedAreas, view, readPreview, compactReplay };

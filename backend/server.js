@@ -6,7 +6,7 @@ const { createAuth } = require('./auth');
 const PORT = Number(process.env.PORT ?? 3400);
 const HOST = process.env.HOST || '127.0.0.1';
 const origin = new URL(process.env.PUBLIC_ORIGIN || 'http://127.0.0.1:' + PORT).origin;
-const { E, replay, view, readPreview } = require('./matches');
+const { E, replay, forfeitedAreas, view, readPreview } = require('./matches');
 const { openRecords, INITIAL_RATING } = require('./records');
 const clientId = process.env.XUANTIAN_CLIENT_ID || 'siege';
 const authOrigin = process.env.XUANTIAN_AUTH_ORIGIN || 'https://www.xuantiangame.com';
@@ -176,6 +176,9 @@ function armTurn(room, ms = TURN_MS) {
 }
 function settle(room, end, reason = null, tell = true) {
   if (room.end) return;
+  if (reason === 'resign' || reason === 'timeout') {
+    end = { ...end, ...forfeitedAreas(room.board, end.winner) };
+  }
   room.end = end;
   room.finishReason = reason;
   room.preview = null;

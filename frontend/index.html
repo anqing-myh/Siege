@@ -391,7 +391,8 @@
         .profile-stat { margin: 0; padding: 14px 16px; border-radius: 13px; border: 1px solid var(--line); background: #151c17; }
         .profile-stat dt { color: var(--muted); font-size: 12px; }
         .profile-stat dd { margin: 3px 0 0; color: var(--text); font-size: clamp(19px, 3vw, 27px); font-weight: 600; font-variant-numeric: tabular-nums; }
-        .profile-rating { border-color: #d6b77d55; }
+        .profile-rating { border-color: #d6b77d55; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+        .profile-rating dl { margin: 0; }
         .profile-rating dd { color: var(--gold-light); }
         .profile-stat small { font-size: 11px; font-weight: 400; color: var(--muted); display: block; }
         .profile-section { padding: clamp(16px, 3vw, 25px); background: #161d18; }
@@ -444,7 +445,7 @@
         </div>
         <nav class="header-actions" id="playerNav" aria-label="围城账号" hidden>
             <span class="identity-label" id="accountLabel"></span>
-            <a class="siege-action" id="profileLink" href="#profile">个人主页</a>
+            <a class="siege-action" id="profileLink" href="#profile" hidden>个人主页</a>
             <button type="button" class="siege-action" id="accountLogout">退出</button>
         </nav>
     </header>
@@ -636,10 +637,13 @@
             <div class="profile-heading">
                 <div class="eyebrow">围城 · 玩家档案</div>
                 <h2 id="profileName" tabindex="-1"></h2>
-                <p id="profileScope"></p>
+                <p id="profileScope" role="status" hidden></p>
             </div>
         </header>
-        <dl class="profile-stat profile-rating"><dt>天梯分数</dt><dd><span id="profileRating">—</span><small id="profileRatingNote"></small></dd></dl>
+        <div class="profile-stat profile-rating">
+            <dl><dt>天梯分数</dt><dd><span id="profileRating">—</span><small>联机天梯 · 初始 1200 分</small></dd></dl>
+            <a class="siege-action" href="#leaderboard">天梯排行榜</a>
+        </div>
         <dl class="profile-stat"><dt>全部对局 · 平均终局面积差</dt><dd><span id="statAllArea">—</span><small id="statAllAreaNote"></small></dd></dl>
         <section class="profile-section" aria-labelledby="profileModeTitle">
             <h3 id="profileModeTitle">对局统计</h3>
@@ -2381,6 +2385,10 @@ self.onmessage = function(e) {
                 let msg = '';
                 if (roomFinish) {
                     msg = names[game.winner] + '获胜 · ' + ({ resign: '认输', timeout: '超时', disconnect: '断线' })[roomFinish];
+                    if (roomFinish === 'resign' || roomFinish === 'timeout') {
+                        const self = p2pLocalIdx();
+                        msg += ' · 面积 ' + game.players[self].regionSize + '：' + game.players[1 - self].regionSize;
+                    }
                 } else if (game.winner !== 'draw') {
                     msg = '🔥 ' + names[game.winner] + '获胜！区域 ' + game.players[game.winner].regionSize + ' vs ' + game.players[1 - game.winner].regionSize;
                 } else {
@@ -2998,11 +3006,6 @@ self.onmessage = function(e) {
             const rec = { ts: Date.now(), mode: game.mode, difficulty: game.mode === 'pve' ? aiDifficulty : null,
                 winner: game.winner, selfIdx, ratingDelta: 0,
                 selfArea: game.players[selfIdx].regionSize, opponentArea: game.players[1 - selfIdx].regionSize };
-            const areas = guestAreas();
-            const aggregate = areas[key] ||= { sum: 0, count: 0 };
-            aggregate.sum += rec.selfArea - rec.opponentArea;
-            aggregate.count++;
-            writeLocal('siege.areaTotals', areas);
             const history = loadGuestHistory();
             history[key] = [rec, ...history[key]].slice(0, 20);
             writeLocal('siege.history', history);
@@ -4330,7 +4333,7 @@ self.onmessage = function(e) {
     // ---- 电脑端键盘事件 ----
     if (!isMobile) {
         document.addEventListener('keydown', (e) => {
-            if (!player || location.hash === '#profile' ||
+            if (!player || app.dataset.view !== 'game' ||
                 e.target.closest?.('input, select, textarea')) return;
             const key = e.key;
             if (key === ' ' && e.target.closest?.('button, a, summary')) return;
@@ -4689,46 +4692,29 @@ self.onmessage = function(e) {
 
     const signedNumber = value => (value > 0 ? '+' : '') + value;
     const areaLabel = value => Number.isFinite(value) ? signedNumber(Number(value.toFixed(1))) + ' 格' : '—';
-    function guestAreas() {
-        const existing = readLocal('siege.areaTotals', null);
-        if (existing) return existing;
-        return Object.fromEntries(Object.entries(loadGuestHistory()).map(([mode, recent]) => {
-            const known = recent.filter(r => Number.isInteger(r.selfArea) && Number.isInteger(r.opponentArea));
-            return [mode, { sum: known.reduce((sum, r) => sum + r.selfArea - r.opponentArea, 0), count: known.length }];
-        }));
-    }
-    function areaSummary(sum = 0, areaGames = 0) {
-        return { areaGames, averageAreaDiff: areaGames ? sum / areaGames : null };
-    }
     function renderProfile() {
-        const account = player.kind === 'account';
-        const zero = { wins: 0, losses: 0, draws: 0 };
-        const selected = account ? accountRecords?.[historyMode] : null;
-        const { wins, losses, draws } = (account ? selected?.totals : stats[historyMode]) || zero;
+        if (player?.kind !== 'account') return;
+        const selected = accountRecords?.[historyMode];
+        const { wins, losses, draws } = selected?.totals ?? { wins: 0, losses: 0, draws: 0 };
         const games = wins + losses + draws;
-        const areas = account ? null : guestAreas();
-        const currentArea = account ? selected : areaSummary(areas[historyMode]?.sum, areas[historyMode]?.count);
-        const all = account ? accountSummary : areaSummary(
-            Object.values(areas).reduce((sum, row) => sum + row.sum, 0),
-            Object.values(areas).reduce((sum, row) => sum + row.count, 0));
+        const all = accountSummary;
         document.getElementById('profileRating').textContent = accountSummary?.rating ?? '—';
-        document.getElementById('profileRatingNote').textContent = account ? '联机天梯 · 初始 1200 分' : '登录玄天账号后参与天梯';
         document.getElementById('statAllArea').textContent = areaLabel(all?.averageAreaDiff);
         document.getElementById('statAllAreaNote').textContent = all?.areaGames ? '己方减对手 · 按有终局面积的 ' + all.areaGames + ' 局计算' : '';
         document.getElementById('profileName').textContent = player.username;
-        document.getElementById('profileScope').textContent = !account
-            ? '游客战绩仅保存在当前浏览器。'
-            : recordsProblem ? '暂时无法刷新账号战绩，请稍后重试。'
+        const profileStatus = document.getElementById('profileScope');
+        profileStatus.textContent = recordsProblem ? '暂时无法刷新账号战绩，请稍后重试。'
             : pendingRecords().length ? '有未同步的人机对局，联网后会自动重试。'
-            : readLocal('siege.failed', false) ? '账号战绩跨设备同步。部分人机棋谱未通过校验。'
-            : accountRecords ? '账号战绩跨设备同步。' : '正在读取账号战绩…';
+            : readLocal('siege.failed', false) ? '部分人机棋谱未通过校验。'
+            : accountRecords ? '' : '正在读取账号战绩…';
+        profileStatus.hidden = !profileStatus.textContent;
         for (const [key, value] of Object.entries({
             statGames: games, statWins: wins, statLosses: losses, statDraws: draws,
             statRate: games ? (wins / games * 100).toFixed(1) + '%' : '—',
-            statArea: areaLabel(currentArea?.averageAreaDiff)
-        })) document.getElementById(key).textContent = account && !selected ? '—' : value;
+            statArea: areaLabel(selected?.averageAreaDiff)
+        })) document.getElementById(key).textContent = !selected ? '—' : value;
         for (const button of historyButtons) button.setAttribute('aria-pressed', button.dataset.history === historyMode);
-        const recent = account ? selected?.recent || [] : loadGuestHistory()[historyMode];
+        const recent = selected?.recent ?? [];
         const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
         const list = document.getElementById('recentMatches');
         list.replaceChildren();
@@ -4777,7 +4763,7 @@ self.onmessage = function(e) {
             row.append(badge, label, metrics, time);
             list.append(row);
         }
-        document.getElementById('profileEmpty').hidden = recent.length > 0 || (account && !selected);
+        document.getElementById('profileEmpty').hidden = recent.length > 0 || !selected;
     }
 
     let ladderRequest = 0;
@@ -4816,7 +4802,8 @@ self.onmessage = function(e) {
 
     function renderScreen(moveFocus = false) {
         const previous = app.dataset.view;
-        const profile = !!player && location.hash === '#profile' && !liveRanked();
+        const account = player?.kind === 'account';
+        const profile = account && location.hash === '#profile' && !liveRanked();
         const leaderboard = location.hash === '#leaderboard' && !liveRanked();
         const online = !!player && game.mode === 'p2p' && !wsRoomCode && !profile && !leaderboard;
         app.dataset.view = leaderboard ? 'leaderboard' : player ? (profile ? 'profile' : online ? 'online' : 'game') : 'lobby';
@@ -4831,6 +4818,7 @@ self.onmessage = function(e) {
             ? '登录玄天账号后可快速匹配；游客可创建或加入好友房间。' : '自动匹配在线的玄天玩家，结果计入天梯。';
         renderQueue();
         accountLabel.textContent = player?.username || '';
+        profileLink.hidden = !account;
         profileLink.href = profile ? '#game' : '#profile';
         profileLink.textContent = profile ? '返回棋桌' : '个人主页';
         if (leaderboard) {
