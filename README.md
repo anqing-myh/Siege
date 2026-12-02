@@ -116,7 +116,7 @@ vi /etc/siege/siege.env
 systemctl restart siege.service
 ```
 
-把生成的密钥填入 `XUANTIAN_CLIENT_SECRET`，不提交 Git、不贴聊天。测试登录、退出和联机房间身份。围城上报账号休闲战绩，不计天梯分；主站首页游戏卡片也不会因登记客户端而自动出现。
+把生成的密钥填入 `XUANTIAN_CLIENT_SECRET`，不提交 Git、不贴聊天。测试登录、退出和联机房间身份。主站首页游戏卡片不会因登记客户端而自动出现。
 
 ## 6. 可选：将来把模型迁到 OSS / CDN
 
@@ -128,8 +128,14 @@ systemctl restart siege.service
 
 上线前在宝塔 root 终端运行 `install -d -m 0700 -o www -g www /var/lib/siege`，然后再推送触发部署。生产默认在 `/var/lib/siege/matches.sqlite` 自动初始化 SQLite；不用安装或启动数据库服务，也不改主站已有的账号库。自定义 `SIEGE_DB_FILE` 时请提前建立父目录并给服务用户写权限。数据库和 WAL 不进入仓库；用 SQLite 在线备份功能备份，不直接复制正在使用的单个数据库文件。
 
-围城按用户 ID 入库，通过已有 Siege 客户端密钥异步同步主站 `POST /api/game/siege/matches`。游客不入库；仅人机和联机，胜负按完整合法棋局计算。人机是在浏览器对战，重放只能证明走法合法，不能证明电脑实际走了这些棋；不用于天梯。联机使用服务器权威盘面。围城个人主页按专家、通玄、联机分别展示累计统计与最近 20 局，各保存最近 3 局完整棋谱。本地双人不记战绩。已有账号战绩自动按难度拆分；此前已滚动清除的完整棋谱不能恢复。旧本地账号战绩不自动导入。
+围城按用户 ID 入库，通过已有 Siege 客户端密钥异步同步主站 `POST /api/game/siege/matches`。游客不入库；本地双人不记战绩。人机是在浏览器对战，重放只能证明走法合法，不用于天梯。联机使用服务器权威盘面。个人主页按专家、通玄、联机分别展示累计统计与最近 20 局，各保存最近 3 局完整棋谱。已有账号战绩自动按难度拆分；已清除的棋谱不能恢复。
 
-围城的登录态 `GET /auth/records` 返回 `modes.<模式>.recent[]`，每条包括 `outcome`（win/loss/draw）、`ratingDelta`、`selfArea`（己方）及 `opponentArea`（对手）。天梯尚未开放，人机和联机房间均为 0 分；终局面积独立于棋谱保存。旧账号战绩从尚存的合法棋谱补齐面积，没有棋谱的显示「—」。此前已上报到主站的记录不重发，主站旧记录可能仍缺面积。
+围城的登录态 `GET /auth/records` 返回 `rating`、全模式 `averageAreaDiff`、`areaGames`，以及 `modes.<模式>` 下的分模式统计和最近对局。每条对局包括 `outcome`、`ratingDelta`、`selfArea`、`opponentArea` 和 `finishReason`。面积差为己方减对手，仅按有实际终局面积的局统计；无面积的旧局、认输、掉线和超时不计入面积平均。此前已上报主站的记录不重发。
 
-给主站：继续上报 `season=alltime`，`players[]` 含 `outcome` 和 `ratingDelta`；`players[].details` 包含 `mode`（pve/p2p）、`difficulty`（expert/tongxuan 或 null）、`playedAt`（Unix 毫秒）、`plies`、`side`、`verification`（legal-replay/server）、`selfArea`、`opponentArea`。用主站数据库中本用户 Siege 的赛季结果，按 mode 与 difficulty 分为 pve/expert、pve/tongxuan、p2p/null 三组，汇总胜负平，再分别按 playedAt 取最近 20 条；查询只返回当前登录用户的数据。面积按己方在前显示，大红小蓝、相等中性色，旧记录缺面积显示「—」。已有上报 API 无需改，主站需新增围城档案卡及近期数据查询，围城当前先显示 1200；主站现有普通游戏默认 1000，需给 siege/alltime 配置 1200 并照顾此前零分记录建出的 1000 档案。不要把上述休闲局纳入未来天梯评分。
+给主站：继续用 `season=alltime`，沿用现有上报格式。计分局的 `players[].ratingDelta` 为本局实际变化，`players[].details` 新增 `ranked`、`ratingAfter`（围城结算后分数；不计分则为 null）和 `finishReason`（正常终局为 null）。主站档案仍按 `mode/difficulty` 分三组。当前分建议取按实际比赛时间排序的最新计分局的 `details.ratingAfter`，没有时为 1200；不要用对局入库时间判断最新，也不要把旧休闲局重新计分。
+
+## 8. 联机天梯
+
+- 玄天账号可快速匹配；房号房间也支持游客。双方都用玄天账号时计分，游客参与及人机不计分。旧局不补算。初始 1200，采用 Elo（K=32），只由服务端结算，同一对局不会重复加减分。
+- 联机不可重开。天梯每回合 3 分钟，主动退出按认输结算；首次断线有 30 秒恢复机会，同局再次断线且对方在线则判负。双方都断线且未及时恢复不计分。当前房间和匹配队列在进程内，服务重启中止未完成对局，不扣分；建议避开活跃对局时段部署。
+- `GET /auth/leaderboard` 公开返回参加过计分对局的前 100 名，只返回昵称和榜单指标，不暴露账号 ID。榜单统计覆盖上榜玩家的所有已记录联机局（含历史未计分局）。已配置 `location ^~ /auth/` 的宝塔站点不必新增反代。推送部署后可用 `curl -fsS https://siege.xuantiangame.com/auth/leaderboard` 验证。

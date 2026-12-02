@@ -8,9 +8,25 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const http = require('node:http');
 const { E, replay } = require('./matches');
 const { openRecords } = require('./records');
 const { createAuth } = require('./auth');
+
+function inbox(ws) {
+  const queue = [], waiters = [];
+  ws.on('message', raw => {
+    const msg = JSON.parse(raw);
+    const waiter = waiters.shift();
+    if (waiter) waiter(msg); else queue.push(msg);
+  });
+  return async type => {
+    for (;;) {
+      const msg = queue.shift() || await new Promise(resolve => waiters.push(resolve));
+      if (msg.type === type) return msg;
+    }
+  };
+}
 
 test('same-origin guest clients create, join and sync a room', { timeout: 10000 }, async t => {
   const origin = 'http://localhost:8090';
@@ -32,21 +48,7 @@ test('same-origin guest clients create, join and sync a room', { timeout: 10000 
   const a = new WebSocket(wsURL, { origin }), b = new WebSocket(wsURL, { origin });
   t.after(() => { a.terminate(); b.terminate(); });
   await Promise.all([once(a, 'open'), once(b, 'open')]);
-  function messages(ws) {
-    const queue = [], waiters = [];
-    ws.on('message', raw => {
-      const msg = JSON.parse(raw);
-      const waiter = waiters.shift();
-      if (waiter) waiter(msg); else queue.push(msg);
-    });
-    return async type => {
-      for (;;) {
-        const msg = queue.shift() || await new Promise(resolve => waiters.push(resolve));
-        if (msg.type === type) return msg;
-      }
-    };
-  }
-  const pa = messages(a), pb = messages(b);
+  const pa = inbox(a), pb = inbox(b);
   const post = (ws, data) => ws.send(JSON.stringify(data));
   post(a, { type: 'create' });
   const { roomCode } = await pa('created');
@@ -265,4 +267,124 @@ test('existing database recovers areas only from retained replays and reopens cl
       } finally { current.close(); }
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('authenticated queue, reconnect and resignation settle a single ranked match', { timeout: 15000 }, async t => {
+  const upstream = http.createServer(async (req, res) => {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    const data = parts.length ? JSON.parse(Buffer.concat(parts)) : {};
+    let response, status = 200;
+    if (req.url === '/api/sso/token') response = { access_token: data.code, refresh_token: 'refresh', refresh_expires_in: 300 };
+    else if (req.url === '/api/sso/user') {
+      const username = req.headers.authorization.split(' ')[1];
+      response = { client_id: 'siege', user: { id: 'id-' + username, username } };
+    } else if (req.url === '/api/game/siege/matches') { response = { ok: true }; status = 201; }
+    else { response = {}; status = 404; }
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(response));
+  });
+  upstream.listen(0, '127.0.0.1');
+  t.after(() => { upstream.close(); upstream.closeAllConnections(); });
+  await once(upstream, 'listening');
+  const origin = 'http://localhost:8090';
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: __dirname,
+    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', PUBLIC_ORIGIN: origin, SIEGE_DB_FILE: ':memory:',
+      XUANTIAN_AUTH_ORIGIN: 'http://127.0.0.1:' + upstream.address().port, XUANTIAN_CLIENT_ID: 'siege', XUANTIAN_CLIENT_SECRET: 'mock' },
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc']
+  });
+  t.after(() => child.kill());
+  const [{ port }] = await once(child, 'message');
+  const base = 'http://127.0.0.1:' + port;
+  async function login(name) {
+    const request = await fetch(base + '/auth/login', { redirect: 'manual' });
+    const state = new URL(request.headers.get('location')).searchParams.get('state');
+    const result = await fetch(base + '/auth/callback?state=' + state + '&code=' + name, {
+      redirect: 'manual', headers: { Cookie: request.headers.get('set-cookie').split(';')[0] }
+    });
+    assert.equal(result.status, 303);
+    return result.headers.getSetCookie()[1].split(';')[0];
+  }
+  async function dial(cookie) {
+    const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws', { origin, headers: { Cookie: cookie } });
+    t.after(() => ws.terminate());
+    const next = inbox(ws);
+    await once(ws, 'open');
+    return { ws, next, send: data => ws.send(JSON.stringify(data)) };
+  }
+  const cookieA = await login('Jade'), cookieB = await login('Pine');
+  const a = await dial(cookieA), b = await dial(cookieB), duplicate = await dial(cookieA);
+  const guest = await dial('');
+  guest.send({ type: 'quick_match' });
+  await guest.next('error');
+  a.send({ type: 'quick_match' });
+  assert.equal((await a.next('queue')).waiting, true);
+  duplicate.send({ type: 'quick_match' });
+  await duplicate.next('error');
+  a.send({ type: 'cancel_match' });
+  assert.equal((await a.next('queue')).waiting, false);
+  a.send({ type: 'quick_match' });
+  await a.next('queue');
+  b.send({ type: 'quick_match' });
+  const [aa, bb] = await Promise.all([a.next('matched'), b.next('matched')]);
+  assert.equal(aa.roomCode, bb.roomCode);
+  assert.equal(aa.opponentName, 'Pine');
+  assert.equal(bb.opponentName, 'Jade');
+  assert.equal(aa.ranked, true);
+  const init = await a.next('sync');
+  await b.next('sync');
+  a.send({ type: 'reset' });
+  await a.next('error');
+  a.send({ type: 'sync_request' });
+  assert.equal((await a.next('sync')).matchId, init.matchId);
+  b.ws.terminate();
+  await a.next('opponent_disconnected');
+  assert.equal((await a.next('sync')).ready, false);
+  const back = await dial(cookieB);
+  back.send({ type: 'resume', roomCode: bb.roomCode });
+  await back.next('resumed');
+  assert.equal((await back.next('sync')).matchId, init.matchId);
+  assert.equal((await a.next('sync')).ready, true);
+  back.send({ type: 'leave' });
+  const done = await a.next('sync');
+  assert.equal(done.finishReason, 'resign');
+  assert.deepEqual(Object.values(done.ratingChanges).sort((a, b) => a - b), [-16, 16]);
+  await a.next('room_closed');
+  const profile = await (await fetch(base + '/auth/records', { headers: { Cookie: cookieA } })).json();
+  assert.equal(profile.rating, 1216);
+  assert.equal(profile.averageAreaDiff, null);
+  assert.equal(profile.modes.p2p.recent[0].ratingDelta, 16);
+  const { players } = await (await fetch(base + '/auth/leaderboard')).json();
+  assert.deepEqual(players.map(p => [p.username, p.rating, p.games, p.wins]), [['Jade', 1216, 1, 1], ['Pine', 1184, 1, 0]]);
+  assert.ok(players.every(p => !('userId' in p)));
+});
+
+test('top 100 and area averages use all results, not just the recent list', () => {
+  const records = openRecords(':memory:');
+  try {
+    const { actions, end } = sampleMatch();
+    const base = { mode: 'p2p', actions, end, ranked: true, verification: 'server' };
+    const player = { userId: 'player', username: 'Player', side: end.winner };
+    const opponent = { userId: 'opponent', username: 'Opponent', side: 1 - end.winner };
+    for (let i = 0; i < 21; i++) records.save({ ...base, id: 'rated-' + i, players: [player, opponent] });
+    records.save({ ...base, id: 'last', actions: [], end: { winner: opponent.side }, finishReason: 'timeout', players: [player, opponent] });
+    assert.equal(records.save({ ...base, id: 'last', players: [player, opponent] }), false);
+    for (let i = 0; i < 55; i++) {
+      records.save({ ...base, id: 'other-' + i, players: [
+        { userId: 'winner-' + i, username: 'Winner ' + i, side: end.winner },
+        { userId: 'loser-' + i, username: 'Loser ' + i, side: 1 - end.winner }] });
+    }
+    const top = records.leaderboard();
+    assert.equal(top.length, 100);
+    assert.ok(top.every((row, i) => row.rank === i + 1 && (!i || top[i - 1].rating >= row.rating)));
+    assert.equal(top[0].games, 22);
+    assert.equal(top[0].wins, 21);
+    assert.equal(top[0].winRate, 21 / 22);
+    assert.equal(top[0].areaGames, 21);
+    assert.equal(top[0].averageAreaDiff, Math.abs(end.s0 - end.s1));
+    assert.equal(records.areaSummary('player').areaGames, 21);
+    const profile = records.profile('player');
+    assert.equal(profile.p2p.recent.length, 20);
+    assert.equal(profile.p2p.recent.filter(x => x.blob).length, 3);
+  } finally { records.close(); }
 });

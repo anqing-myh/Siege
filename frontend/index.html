@@ -362,6 +362,23 @@
         .game-container[data-view="lobby"] :is(.mode-select,.info-panel,#aiControlBar,#bottomBar,.table-note,.keyboard-guide,.touch-guide,.guide-details),
         .game-container[data-view="profile"] :is(.mode-select,#boardRow,.info-panel,#aiControlBar,#bottomBar,.table-note,.keyboard-guide,.touch-guide,.guide-details) { display: none !important; }
         .game-container[data-view="lobby"] #boardRow { pointer-events: none; }
+        .game-container:is([data-view="online"],[data-view="leaderboard"]) :is(#boardRow,.info-panel,#aiControlBar,#bottomBar,.table-note,.keyboard-guide,.touch-guide,.guide-details),
+        .game-container[data-view="leaderboard"] .mode-select { display: none !important; }
+        #onlineLobby, #ladderPage { grid-column: 1 / -1; width: 100%; min-width: 0; display: grid; gap: 14px; }
+        .online-hero { justify-content: space-between; }
+        .online-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,240px),1fr)); gap: 14px; }
+        .online-options .profile-section { display: grid; align-content: start; gap: 12px; }
+        .online-note { color: var(--gold-light); font-size: 13px; margin: 0; min-height: 1.5em; }
+        .room-join { display: flex; flex-wrap: wrap; gap: 8px; }
+        .room-join input { flex: 1; min-width: 100px; }
+        .ladder-table-wrap { overflow-x: auto; }
+        .ladder-table { border-collapse: collapse; width: 100%; min-width: 540px; font-variant-numeric: tabular-nums; }
+        .ladder-table :is(th,td) { text-align: right; padding: 10px 8px; border-bottom: 1px solid var(--line); }
+        .ladder-table :is(th,td):nth-child(2) { text-align: left; overflow-wrap: anywhere; width: 38%; }
+        .ladder-table th { color: var(--muted); font-size: 12px; white-space: nowrap; }
+        .ladder-table td:nth-child(3), .ladder-table tr:nth-child(-n+3) td:first-child { color: var(--gold-light); font-weight: 700; }
+        #p2pRoomPanel { overflow-wrap: anywhere; }
+        #roomSummary { font-weight: 600; color: var(--gold-light); }
         #playerProfile { width: 100%; grid-column: 1 / -1; display: grid; gap: 16px; }
         .profile-hero { padding: clamp(18px, 4vw, 32px); display: flex; align-items: center; gap: 16px; }
         .profile-crest {
@@ -392,6 +409,9 @@
         .match-result.win { background: #9dc49422; color: #b7d7a9; }
         .match-result.loss { background: #ed85801a; color: #f0a8a2; }
         @media (min-width: 1000px) {
+            .game-container[data-view="online"]:not(:has(#boardRow.in-replay)) .mode-select { grid-column: 1 / -1; width: min(100%,600px); }
+            .game-container[data-view="online"]:not(:has(#boardRow.in-replay)) .footer { grid-row: 4; }
+            .game-container[data-view="leaderboard"]:not(:has(#boardRow.in-replay)) .footer { grid-row: 3; }
             .game-container[data-view="lobby"] { grid-template-columns: minmax(0, 1fr) 340px; }
             .game-container[data-view="lobby"]:not(:has(#boardRow.in-replay)) #boardRow { grid-row: 2; }
             .game-container[data-view="lobby"] .lobby-card { grid-column: 2; grid-row: 2; }
@@ -433,6 +453,39 @@
         <button class="mode-btn active" data-mode="pve"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="13" rx="4"/><path d="M12 3v4M2 12v4M22 12v4M9 16h6"/><circle cx="8.5" cy="12" r=".8"/><circle cx="15.5" cy="12" r=".8"/></svg>人机对战</button>
         <button class="mode-btn" data-mode="p2p"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>联机对战</button>
     </nav>
+    <section id="onlineLobby" aria-labelledby="onlineTitle" hidden>
+        <header class="profile-hero online-hero">
+            <div class="profile-heading"><div class="eyebrow">围城 · 联机对战</div><h2 id="onlineTitle" tabindex="-1">联机大厅</h2><p>快速寻找对手，或与好友约一局。</p></div>
+            <a class="siege-action" href="#leaderboard">天梯排行榜</a>
+        </header>
+        <div class="online-options">
+            <section class="profile-section"><h3>快速匹配</h3><p id="quickHint">自动匹配在线的玄天玩家，结果计入天梯。</p>
+                <button class="siege-action primary" id="quickMatchBtn" type="button">开始匹配</button>
+                <button class="siege-action" id="cancelMatchBtn" type="button" hidden>取消匹配</button>
+            </section>
+            <section class="profile-section"><h3>创建房间</h3><p>把房间码发给好友。双方使用玄天账号时，本局计入天梯。</p>
+                <button class="siege-action" id="createRoomBtn" type="button">创建房间</button>
+            </section>
+            <section class="profile-section"><h3>加入房间</h3><p>输入好友分享的 5 位房间码。</p>
+                <form id="joinRoomForm" class="room-join"><input type="text" id="roomCodeInput" placeholder="房间码" maxlength="5" aria-label="房间码" autocomplete="off" spellcheck="false">
+                    <button id="joinRoomBtn" class="siege-action">加入房间</button></form>
+            </section>
+        </div>
+        <p id="onlineStatus" class="online-note" role="status"></p>
+    </section>
+    <section id="ladderPage" aria-labelledby="ladderTitle" hidden>
+        <header class="profile-hero online-hero">
+            <div class="profile-heading"><div class="eyebrow">围城 · 联机天梯</div><h2 id="ladderTitle" tabindex="-1">天梯排行榜</h2><p>按天梯分排列，最多显示 100 位已参加计分对局的玩家。</p></div>
+            <a class="siege-action" href="#online">返回联机</a>
+        </header>
+        <section class="profile-section">
+            <p id="ladderStatus" role="status"></p>
+            <button type="button" id="retryLadder" class="siege-action" hidden>重新加载</button>
+            <div class="ladder-table-wrap" role="region" aria-label="天梯排名列表" tabindex="0" hidden>
+                <table class="ladder-table"><thead><tr><th scope="col">名次</th><th scope="col">玩家</th><th scope="col">天梯分</th><th scope="col">联机局数</th><th scope="col">胜场</th><th scope="col">胜率</th><th scope="col">平均面积差</th></tr></thead><tbody id="ladderRows"></tbody></table>
+            </div>
+        </section>
+    </section>
     <div id="boardRow">
         <canvas id="wrBar" width="46" height="420" title="胜率（分析模型估值，己方视角，50% 均势）" style="display:none"></canvas>
         <div class="board-wrapper">
@@ -496,19 +549,17 @@
             </div>
         </div>
         <div id="p2pRoomPanel" class="p2p-room-panel" style="display:none;">
+            <div id="roomSummary"></div>
+            <span id="p2pStatus" class="online-note" role="status"></span>
+            <span id="roomClock" class="online-note"></span>
             <div class="p2p-row">
-                <input type="text" id="roomCodeInput" placeholder="输入房间码..." maxlength="5" aria-label="房间码" autocomplete="off" spellcheck="false">
-                <button id="joinRoomBtn" class="btn-restart">➕ 加入</button>
-                <button id="createRoomBtn" class="btn-restart">🆕 创建房间</button>
                 <div class="side-box" id="p2pSideBox" style="display:none;">
                     <span class="side-cap red" data-cap="red">红方</span>
                     <button class="side-switch" id="p2pSideSwitch" aria-label="切换联机对战执棋颜色" role="switch" aria-checked="false" title="切换先后手（双方同时换边）"><span class="knob"></span></button>
                     <span class="side-cap blue" data-cap="blue">蓝方</span>
                 </div>
-            </div>
-            <div style="display:flex;flex-direction:row;gap:10px;align-items:center;justify-content:center;min-height:20px;">
-                <span id="p2pStatus" style="font-size:13px;color:#c7a77d;"></span>
-                <button id="copyRoomCodeBtn" class="btn-restart" style="display:none;padding:4px 14px;font-size:13px;">📋 复制房间码</button>
+                <button id="copyRoomCodeBtn" type="button" class="siege-action">复制房间码</button>
+                <button id="leaveRoomBtn" type="button" class="siege-action">返回联机大厅</button>
             </div>
         </div>
         <div class="info-bottom-row">
@@ -588,7 +639,8 @@
                 <p id="profileScope"></p>
             </div>
         </header>
-        <dl class="profile-stat profile-rating"><dt>天梯分数</dt><dd>1200 <small>初始分 · 天梯暂未开放</small></dd></dl>
+        <dl class="profile-stat profile-rating"><dt>天梯分数</dt><dd><span id="profileRating">—</span><small id="profileRatingNote"></small></dd></dl>
+        <dl class="profile-stat"><dt>全部对局 · 平均终局面积差</dt><dd><span id="statAllArea">—</span><small id="statAllAreaNote"></small></dd></dl>
         <section class="profile-section" aria-labelledby="profileModeTitle">
             <h3 id="profileModeTitle">对局统计</h3>
             <div class="header-actions" id="historyModes" role="group" aria-label="战绩模式" style="justify-content:start;margin-top:12px">
@@ -602,6 +654,7 @@
                 <div class="profile-stat"><dt>总负场</dt><dd id="statLosses">0</dd></div>
                 <div class="profile-stat"><dt>总平局</dt><dd id="statDraws">0</dd></div>
                 <div class="profile-stat"><dt>胜率</dt><dd id="statRate">—</dd></div>
+                <div class="profile-stat"><dt>平均终局面积差</dt><dd id="statArea">—</dd></div>
             </dl>
             <h3 id="profileRecentTitle">近期战绩</h3>
             <ul id="recentMatches" class="recent-matches"></ul>
@@ -1981,7 +2034,6 @@ self.onmessage = function(e) {
      */
     let pveHumanIdx = 0;
     let hostBlue = false;
-    let wsOpponentJoined = false;      // 房主要等 opponent_joined 才算"双方都在"，加入者一进来就都在了
 
     function p2pLocalIdx() {
         if (wsPlayerIndex !== 0 && wsPlayerIndex !== 1) return 0;
@@ -2021,7 +2073,6 @@ self.onmessage = function(e) {
     const player1Label = document.getElementById('player1Label');
     const player2Label = document.getElementById('player2Label');
     const turnCounter = document.getElementById('turnCounter');
-    const p2pBtn = document.createElement('button'); // 占位，不用
     const p2pRoomPanel = document.getElementById('p2pRoomPanel');
     const roomCodeInput = document.getElementById('roomCodeInput');
     const joinRoomBtn = document.getElementById('joinRoomBtn');
@@ -2037,14 +2088,14 @@ self.onmessage = function(e) {
 
     // ---- 是否允许当前玩家操作 ----
     function canOperate() {
-        if (!player || location.hash === '#profile') return false;
+        if (!player || app.dataset.view !== 'game') return false;
         if (replay.sim.on) return simAtEnd();   // 模拟着法：红蓝都由人走，所以不看本地玩家、也不看行棋方是谁
         if (replay.active) return false;
         if (game.gameOver) return false;
         if (game.mode === 'pve') return game.currentPlayer === pveHumanIdx && !game.aiThinking;
         if (game.mode === 'pvp') return true;
         if (game.mode === 'p2p') return wsConnected && !!wsRoomCode && !!roomMatch && !waitingPlay &&
-            (wsPlayerIndex === 1 || wsOpponentJoined) && isLocalPlayerTurn() && !game.aiThinking;
+            roomReady && isLocalPlayerTurn() && !game.aiThinking;
         return false;
     }
 
@@ -2245,16 +2296,18 @@ self.onmessage = function(e) {
     // 索引 p 那一边叫什么（颜色由徽标负责，这里只管"是您 / 电脑 / 对方"）
     function sideName(p) {
         if (game.mode === 'pve') return p === pveHumanIdx ? '您' : '电脑';
-        if (game.mode === 'p2p') return p === p2pLocalIdx() ? '您' : '对方';
+        if (game.mode === 'p2p') return p === p2pLocalIdx() ? '您' : (opponentName || '等待对手');
         return '玩家' + (p + 1);
     }
     function updateUI() {
+        restartBtn.hidden = game.mode === 'p2p';
         renderNNStatus();
         updateDifficultyLock();          // 落子后把难度按钮藏掉（只动 display，不碰进度条）
         renderSideSwitches();            // 先后手开关：跟着难度行一起藏，联机那边跟着房间/落子状态走
         stepDisplay.textContent = game.stepRemaining;
         turnCounter.textContent = '回合 ' + game.turnCount;
         const p = game.currentPlayer;
+        if (analyzeBtn) analyzeBtn.hidden = liveRanked();
         if (analyzeBtn && !replay.active) {
             analyzeBtn.style.display = '';
         }
@@ -2326,12 +2379,14 @@ self.onmessage = function(e) {
 
             if (game.gameOver) {
                 let msg = '';
-                if (game.winner !== 'draw') {
+                if (roomFinish) {
+                    msg = names[game.winner] + '获胜 · ' + ({ resign: '认输', timeout: '超时', disconnect: '断线' })[roomFinish];
+                } else if (game.winner !== 'draw') {
                     msg = '🔥 ' + names[game.winner] + '获胜！区域 ' + game.players[game.winner].regionSize + ' vs ' + game.players[1 - game.winner].regionSize;
                 } else {
                     msg = '🤝 平局！双方区域相同';
                 }
-                statusMessage.textContent = msg;
+                statusMessage.textContent = msg + (roomDelta === null ? '' : ' · 天梯 ' + signedNumber(roomDelta));
                 statusMessage.className = 'status-text win-message';
                 return;
             }
@@ -2465,7 +2520,7 @@ self.onmessage = function(e) {
     document.addEventListener('keydown', () => ensureAudioContext(), { once: true });
 
     // ---- 重置游戏 ----
-    function resetGame(shouldSync = true) {
+    function resetGame() {
         aiMatchId = crypto.randomUUID();
         game.board = [];
 
@@ -2516,7 +2571,7 @@ self.onmessage = function(e) {
         updateUI();
         drawBoard();
 
-        if (shouldSync && game.mode === 'p2p' && wsPlayerIndex === 0) wsSend({ type: 'reset' });
+
 
         if (game.mode === 'pve' && game.currentPlayer !== pveHumanIdx) {
             const turn = nnToken;
@@ -2943,6 +2998,11 @@ self.onmessage = function(e) {
             const rec = { ts: Date.now(), mode: game.mode, difficulty: game.mode === 'pve' ? aiDifficulty : null,
                 winner: game.winner, selfIdx, ratingDelta: 0,
                 selfArea: game.players[selfIdx].regionSize, opponentArea: game.players[1 - selfIdx].regionSize };
+            const areas = guestAreas();
+            const aggregate = areas[key] ||= { sum: 0, count: 0 };
+            aggregate.sum += rec.selfArea - rec.opponentArea;
+            aggregate.count++;
+            writeLocal('siege.areaTotals', areas);
             const history = loadGuestHistory();
             history[key] = [rec, ...history[key]].slice(0, 20);
             writeLocal('siege.history', history);
@@ -3811,7 +3871,7 @@ self.onmessage = function(e) {
         ctx.fillText('①②③④⑤'[i], c * CELL_SIZE + 13, r * CELL_SIZE + 17);
     }
 
-    if (analyzeBtn) analyzeBtn.addEventListener('click', enterReplay);
+    if (analyzeBtn) analyzeBtn.addEventListener('click', () => { if (!liveRanked()) enterReplay(); });
     if (rpPrev) rpPrev.addEventListener('click', stepPrev);
     if (rpNext) rpNext.addEventListener('click', stepNext);
     if (rpFirst) rpFirst.addEventListener('click', () => gotoFrame(0));
@@ -3964,64 +4024,71 @@ self.onmessage = function(e) {
     }
 
     // ---- WebSocket 联机 ----
-    // ---- WebSocket 联机 ----
-    function wsConnect(url) {
-        if (ws) { ws.close(); ws = null; }
-        const socket = ws = new WebSocket(url);
-        ws.onopen = () => {
+    let onlineQueued = false, connectAction = null, roomReady = false, roomRanked = false;
+    let roomQuick = false, opponentName = null, roomDeadline = null, roomFinish = null, reconnectTimer = null;
+    let roomDelta = null;
+    const onlineStatus = document.getElementById('onlineStatus');
+    const quickMatchBtn = document.getElementById('quickMatchBtn');
+    const cancelMatchBtn = document.getElementById('cancelMatchBtn');
+    const leaveRoomBtn = document.getElementById('leaveRoomBtn');
+    function onlineNotice(message) {
+        (wsRoomCode ? p2pStatus : onlineStatus).textContent = message;
+    }
+    function liveRanked() { return game.mode === 'p2p' && wsRoomCode && roomRanked && !game.gameOver; }
+    const activeRoomKey = 'siege.liveRoom';
+    function rememberRoom(code) {
+        try {
+            if (code) sessionStorage.setItem(activeRoomKey, code);
+            else sessionStorage.removeItem(activeRoomKey);
+        } catch {}
+    }
+    function retryRoom() {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => {
+            if (wsRoomCode) wsConnect({ type: 'resume', roomCode: wsRoomCode });
+        }, 1500);
+    }
+    function renderQueue() {
+        quickMatchBtn.disabled = player?.kind !== 'account' || onlineQueued;
+        cancelMatchBtn.hidden = !onlineQueued;
+        createRoomBtn.disabled = joinRoomBtn.disabled = onlineQueued;
+    }
+    function wsConnect(action) {
+        if (ws?.readyState === WebSocket.OPEN) { wsSend(action); return; }
+        connectAction = action;
+        if (ws?.readyState === WebSocket.CONNECTING) return;
+        const socket = ws = new WebSocket(SERVER_URL);
+        socket.onopen = () => {
             if (ws !== socket) return;
             wsConnected = true;
-            p2pStatus.textContent = '🟢 已连接服务器';
-            p2pStatus.style.color = '#5cb85c';
+            const pending = connectAction;
+            connectAction = null;
+            if (pending) wsSend(pending);
         };
-        ws.onmessage = (e) => {
+        socket.onmessage = event => {
             if (ws !== socket) return;
-            try {
-                const msg = JSON.parse(e.data);
-                handleWSMessage(msg);
-            } catch(err) {}
+            handleWSMessage(JSON.parse(event.data));
         };
-        ws.onclose = () => {
+        socket.onclose = () => {
             if (ws !== socket) return;
-            wsConnected = false;
+            wsConnected = roomReady = false;
             ws = null;
-            if (game.mode === 'p2p') {
-                p2pStatus.textContent = '⚠️ 连接已断开';
-                p2pStatus.style.color = '#ff6b6b';
+            onlineQueued = false;
+            connectAction = null;
+            renderQueue();
+            if (wsRoomCode && roomRanked && !game.gameOver) {
+                onlineNotice('连接中断，正在尝试恢复…');
+                retryRoom();
+            } else {
+                clearOnlineRoom();
+                onlineNotice('连接已断开，请重试。');
             }
-        };
-        ws.onerror = () => {
-            if (ws !== socket) return;
-            p2pStatus.textContent = '❌ 连接失败，请检查服务器';
-            p2pStatus.style.color = '#ff6b6b';
-            wsConnected = false;
         };
     }
 
     function wsSend(msg) {
-        if (!ws || ws.readyState !== WebSocket.OPEN) {
-            p2pStatus.textContent = '⚠️ 未连接到服务器';
-            p2pStatus.style.color = '#ffcc00';
-            return false;
-        }
-
-        const payload = { ...msg };
-
-        // create 和 join 不能强制要求已有 wsRoomCode
-        // 因为 create/join 成功后，服务器才会返回房间码
-        const noRoomCodeNeeded = ['create', 'join'].includes(msg.type);
-
-        if (!noRoomCodeNeeded) {
-            if (!wsRoomCode) {
-                p2pStatus.textContent = '⚠️ 尚未加入房间';
-                p2pStatus.style.color = '#ffcc00';
-                return false;
-            }
-
-            payload.roomCode = wsRoomCode;
-        }
-
-        ws.send(JSON.stringify(payload));
+        if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+        ws.send(JSON.stringify(msg));
         return true;
     }
     function getNetworkState() {
@@ -4108,7 +4175,7 @@ self.onmessage = function(e) {
         if (!p2pSideBox) return;
         const inRoom = game.mode === 'p2p' && !!wsRoomCode && (wsPlayerIndex === 0 || wsPlayerIndex === 1);
         // 房主这一侧要等对手真的进了房才有"两边"可换；加入者一进来就说明对面已经在
-        const ready = inRoom && (wsPlayerIndex === 1 || wsOpponentJoined);
+        const ready = inRoom && roomReady && !roomQuick;
         p2pSideBox.style.display = (ready && !gameStartedYet()) ? 'flex' : 'none';
     }
 
@@ -4122,133 +4189,84 @@ self.onmessage = function(e) {
         }
     }
 
+    function clearOnlineRoom() {
+        clearTimeout(reconnectTimer);
+        rememberRoom(null);
+        if (replay.active && game.mode === 'p2p') exitReplay();
+        wsRoomCode = roomMatch = opponentName = roomDeadline = roomFinish = roomDelta = null;
+        wsPlayerIndex = null;
+        onlineQueued = roomReady = roomRanked = roomQuick = waitingPlay = hostBlue = false;
+        renderQueue();
+        renderScreen();
+    }
+
+    function renderClock() {
+        const node = document.getElementById('roomClock');
+        if (!roomDeadline || game.gameOver) { node.textContent = ''; return; }
+        const left = Math.max(0, Math.ceil((roomDeadline - Date.now()) / 1000));
+        node.textContent = '本回合剩余 ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+    }
+    setInterval(renderClock, 1000);
+
     function handleWSMessage(msg) {
-        if (msg.type === 'created') {
+        if (['created', 'joined', 'matched', 'resumed', 'opponent_joined'].includes(msg.type)) {
             wsRoomCode = msg.roomCode;
-            wsPlayerIndex = 0;
-            wsOpponentJoined = false;      // 新房间：先得有人进来，才谈得上"换边"
-            hostBlue = false;
-            p2pStatus.textContent = '🏠 房间码: ' + msg.roomCode + ' (等待对手...) · ' + mySideText();
-            p2pStatus.style.color = '#f0d4a0';
-            copyRoomCodeBtn.style.display = 'inline-block';
-            copyRoomCodeBtn.onclick = () => {
-                navigator.clipboard.writeText(msg.roomCode).then(() => {
-                    copyRoomCodeBtn.textContent = '✅ 已复制';
-                    setTimeout(() => {
-                        copyRoomCodeBtn.textContent = '📋 复制房间码';
-                    }, 2000);
-                }).catch(() => {
-                    const ta = document.createElement('textarea');
-                    ta.value = msg.roomCode;
-                    document.body.appendChild(ta);
-                    ta.select();
-                    document.execCommand('copy');
-                    document.body.removeChild(ta);
-                    copyRoomCodeBtn.textContent = '✅ 已复制';
-                    setTimeout(() => {
-                        copyRoomCodeBtn.textContent = '📋 复制房间码';
-                    }, 2000);
-                });
-            };
-            game.mode = 'p2p';
-            // 房主创建房间后初始化棋局，并同步到服务器保存
-            resetGame(false);
-            updateUI();
-            drawBoard();
-        }
-        else if (msg.type === 'joined') {
-            wsRoomCode = msg.roomCode;
-            wsPlayerIndex = 1;
-            p2pStatus.textContent = '✅ 已加入房间 ' + msg.roomCode + (msg.opponentName ? ' · 对手：' + msg.opponentName : '');
-            p2pStatus.style.color = '#5cb85c';
-            copyRoomCodeBtn.style.display = 'none';
-            game.mode = 'p2p';
-            roomMatch = null;
-            waitingPlay = false;
-            // 加入者不自己 reset，等待服务器/房主 sync 当前棋局
-            updateUI();
-            drawBoard();
-            // 兼容旧后端：如果后端没有立刻发 sync，这里主动请求一次
-            wsSend({ type: 'sync_request' });
-        }
-        else if (msg.type === 'opponent_joined') {
-            wsOpponentJoined = true;       // 房主这才算"两边都在"：先后手开关从这一刻起可用
-            p2pStatus.textContent = '✅ 对手已加入！游戏开始 · ' + mySideText() + (msg.opponentName ? ' · 对手：' + msg.opponentName : '');
-            p2pStatus.style.color = '#5cb85c';
-            // 服务器只把消息转给对方，房主自己收不到回音 ⇒ 这里必须主动刷一次，
-            // 否则"两边都到了"这个事实要等到下一次 updateUI 才落到开关的显示上（开关会一直不出现）。
-            updateUI();
-        }
-        else if (msg.type === 'sync_request') {
-            // 只有房主响应同步请求
-            if (wsPlayerIndex === 0) {
-                syncGameState();
-            }
-        }
-        else if (msg.type === 'sync') {
-            if (!msg.state) return;
-            if (msg.matchId !== roomMatch) {
-                if (replay.active) exitReplay();
-                replay.frames = [];
-                game.resultRecorded = false;
-            }
+            wsPlayerIndex = msg.playerIndex;
+            roomQuick = msg.quick;
+            roomRanked = msg.ranked;
+            if (roomRanked) rememberRoom(wsRoomCode);
+            opponentName = msg.opponentName;
+            onlineQueued = false;
+            renderQueue();
+            copyRoomCodeBtn.hidden = roomQuick;
+            document.getElementById('roomSummary').textContent =
+                (roomQuick ? '快速匹配' : '房间 ' + wsRoomCode) + (roomRanked ? ' · 天梯对局' : ' · 好友房间');
+            onlineNotice(opponentName ? '对手：' + opponentName : '等待好友加入…');
+            if (location.hash === '#leaderboard' || location.hash === '#profile') location.hash = '#online';
+            renderScreen();
+        } else if (msg.type === 'queue') {
+            onlineQueued = msg.waiting;
+            renderQueue();
+            onlineNotice(msg.waiting ? '正在寻找对手…' : '已取消匹配。');
+        } else if (msg.type === 'sync') {
+            if (!wsRoomCode || !msg.state) return;
             if (msg.matchId !== roomMatch || msg.ply !== roomPly) {
                 if (replay.active) exitReplay();
                 waitingPlay = false;
             }
+            if (msg.matchId !== roomMatch) {
+                replay.frames = [];
+                game.resultRecorded = false;
+            }
             roomMatch = msg.matchId;
             roomPly = msg.ply;
+            roomReady = msg.ready;
+            roomRanked = msg.ranked;
+            roomDeadline = msg.deadline;
+            roomFinish = msg.finishReason ?? null;
+            roomDelta = msg.ratingChanges?.[msg.state.hostBlue ? 1 - wsPlayerIndex : wsPlayerIndex] ?? null;
             applyNetworkState(msg.state);
-            // 同步是谁发的都行（两边落子后都 sync），所以文案不再假定"房主的棋局"；顺带报自己执什么颜色
-            p2pStatus.textContent = '✅ 已同步棋局 · ' + mySideText();
-            p2pStatus.style.color = '#5cb85c';
-        }
-        else if (msg.type === 'reset_request') {
-            // 加入者点击“新游戏”后，服务器转发给房主
-            if (wsPlayerIndex === 0) {
-                p2pStatus.textContent = '🔄 对方请求开始新游戏';
-                p2pStatus.style.color = '#f0d4a0';
-                // 房主直接重置并同步
-                wsSend({ type: 'reset' });
-            }
-        }
-        else if (msg.type === 'restart') {
-            // 兼容旧后端 restart 消息
-            if (msg.state) {
-                applyNetworkState(msg.state);
-            } else {
-                resetGame(false);
-            }
-            p2pStatus.textContent = '🔄 新游戏已开始';
-            p2pStatus.style.color = '#5cb85c';
-        }
-        else if (msg.type === 'opponent_left') {
-            wsOpponentJoined = false;      // 只剩一个人：换边没有对象，开关收起来
-            p2pStatus.textContent = '⚠️ 对手已离开';
-            p2pStatus.style.color = '#ff6b6b';
-            updateUI();                    // 同上：这条只有本端看得见，不刷一次开关会继续挂着
-        }
-        else if (msg.type === 'room_closed') {
-            wsRoomCode = null;
-            wsPlayerIndex = null;
-            wsOpponentJoined = false;
-            hostBlue = false;
-            p2pStatus.textContent = '房主已离开，房间已解散';
-            p2pStatus.style.color = '#ff6b6b';
-            updateUI();
-            drawBoard();
-        }
-        else if (msg.type === 'error') {
+            if (msg.state.gameOver) rememberRoom(null);
+            const summary = game.gameOver ? '对局已结束'
+                : roomReady ? mySideText() + (roomRanked ? ' · 天梯对局' : ' · 不计天梯')
+                : opponentName ? '对手断线，等待重连…' : '等待好友加入…';
+            onlineNotice(summary);
+            leaveRoomBtn.textContent = roomRanked && !game.gameOver ? '认输并退出' : '返回联机大厅';
+            renderClock();
+        } else if (msg.type === 'room_closed') {
+            const result = roomMatch && game.gameOver ? statusMessage.textContent + ' · ' : '';
+            clearOnlineRoom();
+            onlineNotice(result + (msg.message || '房间已关闭。'));
+            if (player?.kind === 'account') void refreshRecords();
+        } else if (msg.type === 'error') {
             waitingPlay = false;
-            p2pStatus.textContent = '❌ ' + msg.message;
-            p2pStatus.style.color = '#ff6b6b';
-        }
-        else if (msg.type === 'action') {
-            // 如果你已经改成完整 sync 方案，这里通常不会再用。
-            // 保留是为了兼容旧后端/旧客户端。
-            if (msg.state) {
-                applyNetworkState(msg.state);
+            if (onlineQueued) { onlineQueued = false; renderQueue(); }
+            if (wsRoomCode && roomRanked && !roomReady && msg.message.startsWith('原连接尚未关闭')) retryRoom();
+            if (wsRoomCode && roomRanked && !roomReady && msg.message.startsWith('无法恢复')) {
+                clearOnlineRoom();
+                void refreshRecords();
             }
+            onlineNotice(msg.message);
         }
     }
     function handleMobileWallClick(r, c) {
@@ -4455,7 +4473,7 @@ self.onmessage = function(e) {
             const changed = aiDifficulty !== btn.dataset.diff;
             aiDifficulty = btn.dataset.diff;
             if (isNNDiff(aiDifficulty)) enableNN().catch(() => {});
-            if (changed) resetGame(false);
+            if (changed) resetGame();
             renderNNStatus();
         });
     });
@@ -4469,7 +4487,7 @@ self.onmessage = function(e) {
         if (replay.active) exitReplay();
         if (game.mode !== 'pve' || humanPlayedYet()) return;
         pveHumanIdx = 1 - pveHumanIdx;
-        resetGame(false);
+        resetGame();
     });
     if (p2pSideSwitch) p2pSideSwitch.addEventListener('click', () => {
         if (game.mode !== 'p2p' || !wsRoomCode || gameStartedYet()) return;
@@ -4478,78 +4496,76 @@ self.onmessage = function(e) {
         p2pStatus.style.color = '#f0d4a0';
     });
 
-    modeBtns.forEach(btn => {
-        btn.addEventListener('click', () => {
-            if (replay.active) exitReplay();
-            modeBtns.forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            game.mode = btn.dataset.mode;
-            roomMatch = null;
-            waitingPlay = false;
-            updateAIControlVisibility();
-            if (game.mode === 'p2p') {
-                p2pRoomPanel.style.display = 'flex';
-                wsConnect(SERVER_URL);
-                resetGame();
-            } else {
-                p2pRoomPanel.style.display = 'none';
-                if (ws) { ws.close(); ws = null; }
-                wsConnected = false;
-                wsPlayerIndex = null;
-                wsRoomCode = null;
-                wsOpponentJoined = false;
-                hostBlue = false;
-                resetGame();
-            }
-        });
-    });
+    function selectMode(mode) {
+        if (mode === game.mode) return true;
+        if (game.mode === 'p2p' && wsRoomCode && roomRanked && !game.gameOver) {
+            onlineNotice('请先完成对局，或使用「认输并退出」。');
+            return false;
+        }
+        if (replay.active) exitReplay();
+        if (game.mode === 'p2p') {
+            if (ws) { wsSend({ type: 'leave' }); ws.close(); ws = null; }
+            wsConnected = false;
+            connectAction = null;
+            clearOnlineRoom();
+        }
+        game.mode = mode;
+        modeBtns.forEach(btn => btn.classList.toggle('active', btn.dataset.mode === mode));
+        updateAIControlVisibility();
+        resetGame();
+        renderScreen();
+        return true;
+    }
+    modeBtns.forEach(btn => btn.addEventListener('click', () => {
+        if (selectMode(btn.dataset.mode)) renderScreen(true);
+    }));
     updateAIControlVisibility();
 
     restartBtn.addEventListener('click', () => {
+        if (game.mode === 'p2p') return;
         if (replay.active) exitReplay();
-        if (game.mode === 'p2p' && ws && ws.readyState === WebSocket.OPEN) {
-            if (wsPlayerIndex === 0) {
-                wsSend({ type: 'reset' });
-            } else {
-                wsSend({ type: 'reset_request' });
-                p2pStatus.textContent = '⏳ 已请求房主开始新游戏';
-                p2pStatus.style.color = '#f0d4a0';
-            }
-        } else {
-            resetGame();
-        }
+        resetGame();
     });
-
-    // ---- 房间操作 ----
-    createRoomBtn.addEventListener('click', () => {
-        if (!ws || ws.readyState !== WebSocket.OPEN) {
-            p2pStatus.textContent = '⚠️ 未连接到服务器';
-            p2pStatus.style.color = '#ffcc00';
-            return;
-        }
-        if (wsRoomCode) {
-            wsSend({ type: 'leave' }); // 新增类型 leave，服务器可以忽略或做清理
-            wsRoomCode = null;
-            wsPlayerIndex = null;
-            wsOpponentJoined = false;
-            hostBlue = false;
-            p2pStatus.textContent = '⚠️ 已离开原房间';
-            p2pStatus.style.color = '#ffcc00';
-        }
-        wsSend({ type: 'create' });
+    function requestOnline(message) {
+        onlineNotice('正在连接联机服务…');
+        wsConnect(message);
+    }
+    quickMatchBtn.addEventListener('click', () => {
+        if (player?.kind !== 'account') return;
+        onlineQueued = true;
+        renderQueue();
+        requestOnline({ type: 'quick_match' });
     });
-
-    joinRoomBtn.addEventListener('click', () => {
-        if (!ws || ws.readyState !== WebSocket.OPEN) {
-            p2pStatus.textContent = '⚠️ 未连接到服务器';
-            p2pStatus.style.color = '#ffcc00';
-            return;
-        }
+    cancelMatchBtn.addEventListener('click', () => {
+        if (connectAction?.type === 'quick_match') {
+            connectAction = null;
+            onlineQueued = false;
+            renderQueue();
+            onlineNotice('已取消匹配。');
+        } else wsSend({ type: 'cancel_match' });
+    });
+    createRoomBtn.addEventListener('click', () => requestOnline({ type: 'create' }));
+    document.getElementById('joinRoomForm').addEventListener('submit', event => {
+        event.preventDefault();
         const code = roomCodeInput.value.trim().toUpperCase();
-        if (!code) { p2pStatus.textContent = '⚠️ 请输入房间码'; p2pStatus.style.color = '#ffcc00'; return; }
-        wsSend({ type: 'join', roomCode: code });
+        if (!/^[A-HJ-NP-Z2-9]{5}$/.test(code)) { onlineNotice('请输入有效的 5 位房间码。'); return; }
+        requestOnline({ type: 'join', roomCode: code });
     });
-
+    copyRoomCodeBtn.addEventListener('click', async () => {
+        try {
+            await navigator.clipboard.writeText(wsRoomCode);
+            onlineNotice('房间码已复制。');
+        } catch { onlineNotice('请手动复制房间码：' + wsRoomCode); }
+    });
+    leaveRoomBtn.addEventListener('click', () => {
+        if (roomRanked && !game.gameOver && !confirm('退出将按认输结算天梯分，确定退出？')) return;
+        if (!wsSend({ type: 'leave' })) {
+            connectAction = null;
+            if (ws) { const socket = ws; ws = null; socket.close(); }
+            clearOnlineRoom();
+            onlineNotice('连接已断开，若未重连将由服务器结算。');
+        }
+    });
     const aboutBtn = document.getElementById('aboutBtn');
     const aboutOverlay = document.getElementById('aboutOverlay');
     const closeAboutBtn = document.getElementById('closeAboutBtn');
@@ -4610,6 +4626,7 @@ self.onmessage = function(e) {
     }
 
     let historyMode = 'pve_expert';
+    let accountSummary = null;
     const historyButtons = document.querySelectorAll('#historyModes [data-history]');
     for (const button of historyButtons) button.onclick = () => {
         historyMode = button.dataset.history;
@@ -4623,9 +4640,10 @@ self.onmessage = function(e) {
         try { localStorage.setItem(playerKey(key), JSON.stringify(value)); } catch {}
     }
     function pendingRecords() { return readLocal('siege.pending', []); }
-    function acceptRecords(modes, seq) {
+    function acceptRecords(data, seq) {
         if (seq !== recordsRequest) return;
-        accountRecords = modes;
+        accountRecords = data.modes;
+        accountSummary = data;
         recordsProblem = false;
         updateStatsDisplay();
         if (location.hash === '#profile') renderProfile();
@@ -4636,7 +4654,7 @@ self.onmessage = function(e) {
         try {
             const response = await fetch('/auth/records', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
             if (!response.ok) throw new Error();
-            acceptRecords((await response.json()).modes, seq);
+            acceptRecords(await response.json(), seq);
         } catch {
             if (seq === recordsRequest) {
                 recordsProblem = true;
@@ -4669,12 +4687,34 @@ self.onmessage = function(e) {
     window.addEventListener('online', uploadPending);
     setInterval(() => { if (player?.kind === 'account' && pendingRecords().length) void uploadPending(); }, 30000);
 
+    const signedNumber = value => (value > 0 ? '+' : '') + value;
+    const areaLabel = value => Number.isFinite(value) ? signedNumber(Number(value.toFixed(1))) + ' 格' : '—';
+    function guestAreas() {
+        const existing = readLocal('siege.areaTotals', null);
+        if (existing) return existing;
+        return Object.fromEntries(Object.entries(loadGuestHistory()).map(([mode, recent]) => {
+            const known = recent.filter(r => Number.isInteger(r.selfArea) && Number.isInteger(r.opponentArea));
+            return [mode, { sum: known.reduce((sum, r) => sum + r.selfArea - r.opponentArea, 0), count: known.length }];
+        }));
+    }
+    function areaSummary(sum = 0, areaGames = 0) {
+        return { areaGames, averageAreaDiff: areaGames ? sum / areaGames : null };
+    }
     function renderProfile() {
         const account = player.kind === 'account';
         const zero = { wins: 0, losses: 0, draws: 0 };
         const selected = account ? accountRecords?.[historyMode] : null;
         const { wins, losses, draws } = (account ? selected?.totals : stats[historyMode]) || zero;
         const games = wins + losses + draws;
+        const areas = account ? null : guestAreas();
+        const currentArea = account ? selected : areaSummary(areas[historyMode]?.sum, areas[historyMode]?.count);
+        const all = account ? accountSummary : areaSummary(
+            Object.values(areas).reduce((sum, row) => sum + row.sum, 0),
+            Object.values(areas).reduce((sum, row) => sum + row.count, 0));
+        document.getElementById('profileRating').textContent = accountSummary?.rating ?? '—';
+        document.getElementById('profileRatingNote').textContent = account ? '联机天梯 · 初始 1200 分' : '登录玄天账号后参与天梯';
+        document.getElementById('statAllArea').textContent = areaLabel(all?.averageAreaDiff);
+        document.getElementById('statAllAreaNote').textContent = all?.areaGames ? '己方减对手 · 按有终局面积的 ' + all.areaGames + ' 局计算' : '';
         document.getElementById('profileName').textContent = player.username;
         document.getElementById('profileScope').textContent = !account
             ? '游客战绩仅保存在当前浏览器。'
@@ -4684,7 +4724,8 @@ self.onmessage = function(e) {
             : accountRecords ? '账号战绩跨设备同步。' : '正在读取账号战绩…';
         for (const [key, value] of Object.entries({
             statGames: games, statWins: wins, statLosses: losses, statDraws: draws,
-            statRate: games ? (wins / games * 100).toFixed(1) + '%' : '—'
+            statRate: games ? (wins / games * 100).toFixed(1) + '%' : '—',
+            statArea: areaLabel(currentArea?.averageAreaDiff)
         })) document.getElementById(key).textContent = account && !selected ? '—' : value;
         for (const button of historyButtons) button.setAttribute('aria-pressed', button.dataset.history === historyMode);
         const recent = account ? selected?.recent || [] : loadGuestHistory()[historyMode];
@@ -4699,7 +4740,8 @@ self.onmessage = function(e) {
             badge.className = 'match-result ' + (result === '胜' ? 'win' : result === '负' ? 'loss' : '');
             badge.textContent = result;
             const label = document.createElement('span');
-            label.textContent = rec.mode === 'pve' ? '人机 · ' + mode : '联机对战';
+            const finish = { resign: '认输', timeout: '超时', disconnect: '断线' }[rec.finishReason];
+            label.textContent = rec.mode === 'pve' ? '人机 · ' + mode : '联机对战' + (finish ? ' · ' + finish : '');
             const metrics = document.createElement('span');
             metrics.className = 'match-metrics';
             const area = document.createElement('span');
@@ -4738,27 +4780,84 @@ self.onmessage = function(e) {
         document.getElementById('profileEmpty').hidden = recent.length > 0 || (account && !selected);
     }
 
+    let ladderRequest = 0;
+    async function loadLadder() {
+        const seq = ++ladderRequest;
+        const status = document.getElementById('ladderStatus');
+        const retry = document.getElementById('retryLadder');
+        const rows = document.getElementById('ladderRows');
+        const tableRegion = rows.closest('.ladder-table-wrap');
+        retry.hidden = tableRegion.hidden = true;
+        status.textContent = '正在读取排行榜…';
+        try {
+            const res = await fetch('/auth/leaderboard', { signal: AbortSignal.timeout(8000) });
+            if (!res.ok) throw new Error();
+            const { players } = await res.json();
+            if (seq !== ladderRequest) return;
+            rows.replaceChildren(...players.map(p => {
+                const row = document.createElement('tr');
+                for (const value of [p.rank, p.username, p.rating, p.games, p.wins,
+                    p.winRate == null ? '—' : (p.winRate * 100).toFixed(1) + '%', areaLabel(p.averageAreaDiff)]) {
+                    const td = document.createElement('td');
+                    td.textContent = value;
+                    row.append(td);
+                }
+                return row;
+            }));
+            tableRegion.hidden = !players.length;
+            status.textContent = players.length ? '' : '还没有已完成的天梯对局。';
+        } catch {
+            if (seq !== ladderRequest) return;
+            status.textContent = '暂时无法读取排行榜。';
+            retry.hidden = false;
+        }
+    }
+    document.getElementById('retryLadder').addEventListener('click', loadLadder);
+
     function renderScreen(moveFocus = false) {
-        const profile = !!player && location.hash === '#profile';
-        app.dataset.view = player ? (profile ? 'profile' : 'game') : 'lobby';
-        document.title = profile ? '个人主页 · 围城' : '围城 · SIEGE';
-        document.getElementById('entryPanel').hidden = !!player;
+        const previous = app.dataset.view;
+        const profile = !!player && location.hash === '#profile' && !liveRanked();
+        const leaderboard = location.hash === '#leaderboard' && !liveRanked();
+        const online = !!player && game.mode === 'p2p' && !wsRoomCode && !profile && !leaderboard;
+        app.dataset.view = leaderboard ? 'leaderboard' : player ? (profile ? 'profile' : online ? 'online' : 'game') : 'lobby';
+        document.title = leaderboard ? '天梯排行榜 · 围城' : profile ? '个人主页 · 围城' : online ? '联机大厅 · 围城' : '围城 · SIEGE';
+        document.getElementById('entryPanel').hidden = !!player || leaderboard;
         document.getElementById('playerNav').hidden = !player;
         document.getElementById('playerProfile').hidden = !profile;
+        document.getElementById('onlineLobby').hidden = !online;
+        document.getElementById('ladderPage').hidden = !leaderboard;
+        p2pRoomPanel.style.display = game.mode === 'p2p' && wsRoomCode ? 'grid' : 'none';
+        document.getElementById('quickHint').textContent = player?.kind === 'guest'
+            ? '登录玄天账号后可快速匹配；游客可创建或加入好友房间。' : '自动匹配在线的玄天玩家，结果计入天梯。';
+        renderQueue();
         accountLabel.textContent = player?.username || '';
         profileLink.href = profile ? '#game' : '#profile';
         profileLink.textContent = profile ? '返回棋桌' : '个人主页';
-        if (profile) {
+        if (leaderboard) {
+            if (previous !== 'leaderboard') void loadLadder();
+            if (moveFocus) document.getElementById('ladderTitle').focus();
+        } else if (profile) {
             renderProfile();
             if (moveFocus) { document.getElementById('profileName').focus(); if (player.kind === 'account') void uploadPending(); }
-        } else if (player && moveFocus) {
-            canvas.focus();
-        }
+        } else if (online && moveFocus) document.getElementById('onlineTitle').focus();
+        else if (player && moveFocus) canvas.focus();
     }
 
     function enter(identity) {
         player = identity;
         loadStats();
+        if (location.hash === '#online') selectMode('p2p');
+        if (identity.kind === 'account') {
+            let roomCode;
+            try { roomCode = sessionStorage.getItem(activeRoomKey); } catch {}
+            if (roomCode) {
+                selectMode('p2p');
+                wsRoomCode = roomCode;
+                roomRanked = true;
+                location.hash = '#online';
+                wsConnect({ type: 'resume', roomCode });
+            }
+        }
         updateStatsDisplay();
         renderScreen();
         if (identity.kind === 'account') void uploadPending();
@@ -4776,6 +4875,7 @@ self.onmessage = function(e) {
     });
     logoutButton.addEventListener('click', async () => {
         if (!player || logoutButton.disabled) return;
+        if (liveRanked()) { onlineNotice('请先完成或退出当前天梯对局。'); return; }
         logoutButton.disabled = true;
         try {
             if (player.kind === 'account') {
@@ -4789,7 +4889,14 @@ self.onmessage = function(e) {
             logoutButton.disabled = false;
         }
     });
-    window.addEventListener('hashchange', () => renderScreen(true));
+    window.addEventListener('hashchange', () => {
+        if (player && location.hash === '#online') selectMode('p2p');
+        if (liveRanked() && ['#leaderboard', '#profile'].includes(location.hash)) {
+            history.replaceState(null, '', '#online');
+            onlineNotice('请先完成或退出当前天梯对局。');
+        }
+        renderScreen(true);
+    });
     async function refreshAccount() {
         guestButton.disabled = true;
         try {

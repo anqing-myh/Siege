@@ -7,7 +7,7 @@ const PORT = Number(process.env.PORT ?? 3400);
 const HOST = process.env.HOST || '127.0.0.1';
 const origin = new URL(process.env.PUBLIC_ORIGIN || 'http://127.0.0.1:' + PORT).origin;
 const { E, replay, view, readPreview } = require('./matches');
-const { openRecords } = require('./records');
+const { openRecords, INITIAL_RATING } = require('./records');
 const clientId = process.env.XUANTIAN_CLIENT_ID || 'siege';
 const authOrigin = process.env.XUANTIAN_AUTH_ORIGIN || 'https://www.xuantiangame.com';
 const secret = process.env.XUANTIAN_CLIENT_SECRET;
@@ -28,7 +28,9 @@ secret && (async payload => {
 const flushRecords = () => records.flush().catch(err => console.error('Siege match sync:', err.message));
 setInterval(flushRecords, 15000).unref();
 function saveRecord(match) {
-  if (records.save(match)) void flushRecords();
+  const saved = records.save(match);
+  if (saved) void flushRecords();
+  return saved;
 }
 function json(res, status, data) {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -45,6 +47,9 @@ async function smallJson(req) {
   try { return JSON.parse(Buffer.concat(parts)); } catch { return null; }
 }
 async function handleRecords(req, res, url) {
+  if (url.pathname === '/auth/leaderboard' && req.method === 'GET') {
+    json(res, 200, { initialRating: INITIAL_RATING, players: records.leaderboard() }); return true;
+  }
   if (url.pathname !== '/auth/records') return false;
   if (req.method !== 'GET' && req.method !== 'POST') { json(res, 405, {}); return true; }
   if (req.method === 'POST' && (req.headers.origin !== origin || !/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))) {
@@ -52,7 +57,8 @@ async function handleRecords(req, res, url) {
   }
   const user = await auth.verifiedUser(req);
   if (!user) { json(res, 401, {}); return true; }
-  if (req.method === 'GET') { json(res, 200, { modes: records.profile(user.id) }); return true; }
+  const profile = () => ({ rating: records.rating(user.id), ...records.areaSummary(user.id), modes: records.profile(user.id) });
+  if (req.method === 'GET') { json(res, 200, profile()); return true; }
   const data = await smallJson(req);
   if (typeof data?.id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(data.id) ||
       !['expert', 'tongxuan'].includes(data.difficulty) || ![0, 1].includes(data.side)) {
@@ -63,7 +69,7 @@ async function handleRecords(req, res, url) {
   saveRecord({ id: 'ai:' + user.id + ':' + data.id, mode: 'pve', difficulty: data.difficulty,
     end, actions: data.actions, players: [{ userId: user.id, side: data.side }],
     verification: 'legal-replay' });
-  json(res, 200, { modes: records.profile(user.id) });
+  json(res, 200, profile());
   return true;
 }
 
@@ -107,224 +113,267 @@ const heartbeat = setInterval(() => {
 heartbeat.unref();
 
 const rooms = new Map();
-function newMatch(room) {
-  room.id = randomUUID();
-  room.board = E.newGame();
-  room.actions = [];
-  room.end = null;
-  room.preview = null;
-}
-function stateMessage(room) {
-  return { type: 'sync', matchId: room.id, ply: room.actions.length, state: view(room.board, room.hostBlue, room.end, room.preview) };
-}
+const seated = new Map();
+const queue = new Map();
 const CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const TURN_MS = 180000;
+const RECONNECT_MS = 30000;
 
 function generateRoomCode() {
-  let code = '';
-  for (let i = 0; i < 5; i++) {
-    code += CHARS[randomInt(CHARS.length)];
-  }
+  let code;
+  do { code = Array.from({ length: 5 }, () => CHARS[randomInt(CHARS.length)]).join(''); }
+  while (rooms.has(code));
   return code;
 }
 
 function send(ws, data) {
-  if (ws && ws.readyState === 1 && ws.bufferedAmount < 256 * 1024) {
-    ws.send(JSON.stringify(data));
-  }
+  if (ws?.readyState === 1 && ws.bufferedAmount < 256 * 1024) ws.send(JSON.stringify(data));
 }
 
 function broadcast(room, data, exceptWs = null) {
-  for (const p of room.players) {
-    if (p.ws !== exceptWs) send(p.ws, data);
-  }
+  for (const p of room.players) if (p.ws !== exceptWs) send(p.ws, data);
 }
 
-function leaveRoom(ws) {
-  const code = ws.currentRoom;
-  if (!code || !rooms.has(code)) return;
-
-  const room = rooms.get(code);
-
-  if (ws.playerIndex === 0) {
-    broadcast(room, { type: 'room_closed', reason: 'host_left' }, ws);
-    for (const p of room.players) {
+function sideOf(room, seat) { return room.hostBlue ? 1 - seat : seat; }
+function ready(room) { return room.players.length === 2 && room.players.every(p => p.ws?.readyState === 1); }
+function stateMessage(room) {
+  return { type: 'sync', matchId: room.id, ply: room.actions.length, ready: ready(room),
+    deadline: room.deadline, ranked: room.ranked, finishReason: room.finishReason,
+    ratingChanges: room.ratingChanges,
+    state: view(room.board, room.hostBlue, room.end, room.preview) };
+}
+function createRoom(quick = false) {
+  const room = { code: generateRoomCode(), id: randomUUID(), quick, ranked: false, hostBlue: quick && !!randomInt(2),
+    players: [], board: E.newGame(), actions: [], end: null, preview: null, deadline: null };
+  rooms.set(room.code, room);
+  return room;
+}
+function attach(room, p, ws) {
+  p.ws = ws;
+  ws.currentRoom = room.code;
+  ws.playerIndex = room.players.indexOf(p);
+  if (p.user) seated.set(p.user.id, room);
+}
+function seat(room, ws) {
+  const p = { user: ws.user };
+  room.players.push(p);
+  attach(room, p, ws);
+}
+function announce(room, index, type) {
+  const opponent = room.players[1 - index];
+  send(room.players[index].ws, { type, roomCode: room.code, playerIndex: index, quick: room.quick,
+    ranked: room.ranked, opponentName: opponent ? opponent.user?.username || '游客' : null });
+}
+function clearTurn(room) {
+  clearTimeout(room.turnTimer);
+  room.deadline = null;
+}
+function armTurn(room, ms = TURN_MS) {
+  clearTurn(room);
+  if (!room.ranked || room.end || !ready(room)) return;
+  room.deadline = Date.now() + ms;
+  room.turnTimer = setTimeout(() => settle(room, { winner: 1 - room.board.currentPlayer }, 'timeout'), ms);
+}
+function settle(room, end, reason = null, tell = true) {
+  if (room.end) return;
+  room.end = end;
+  room.finishReason = reason;
+  room.preview = null;
+  clearTurn(room);
+  const players = room.players.map((p, index) => ({ userId: p.user?.id, username: p.user?.username, side: sideOf(room, index) }));
+  if (!reason || room.ranked) {
+    try {
+      const before = room.ranked ? players.map(p => records.rating(p.userId)) : [];
+      if (saveRecord({ id: room.id, mode: 'p2p', end, actions: room.actions, players,
+        verification: 'server', ranked: room.ranked, finishReason: reason }) && room.ranked) {
+        room.ratingChanges = Object.fromEntries(players.map((p, i) => [p.side, records.rating(p.userId) - before[i]]));
+      }
+    } catch (e) {
+      console.error('Saving Siege room result:', e.message);
+      broadcast(room, { type: 'error', message: '本局战绩保存失败，请联系站点管理员' });
+    }
+  }
+  if (tell) broadcast(room, stateMessage(room));
+}
+function closeRoom(room) {
+  clearTurn(room);
+  rooms.delete(room.code);
+  for (const p of room.players) {
+    clearTimeout(p.disconnectTimer);
+    if (p.user && seated.get(p.user.id) === room) seated.delete(p.user.id);
+    if (p.ws) {
       p.ws.currentRoom = null;
       p.ws.playerIndex = null;
     }
-    rooms.delete(code);
-    return;
   }
-
-  room.players = room.players.filter(p => p.ws !== ws);
-
-  const host = room.players.find(p => p.playerIndex === 0);
-  if (host) {
-    send(host.ws, { type: 'opponent_left' });
-    newMatch(room);
-    send(host.ws, stateMessage(room));
+}
+function closeWithNotice(room, message) {
+  broadcast(room, { type: 'room_closed', message });
+  closeRoom(room);
+}
+function withdraw(ws) {
+  if (ws.user && queue.get(ws.user.id) === ws) queue.delete(ws.user.id);
+}
+function leaveRoom(ws, disconnected = false) {
+  withdraw(ws);
+  const room = rooms.get(ws.currentRoom);
+  if (!room || room.players[ws.playerIndex]?.ws !== ws) return;
+  const index = ws.playerIndex;
+  const p = room.players[index];
+  if (room.ranked && !room.end) {
+    if (disconnected) {
+      if (p.hadReconnectGrace && room.players[1 - index].ws?.readyState === 1) {
+        settle(room, { winner: sideOf(room, 1 - index) }, 'disconnect');
+        closeWithNotice(room, '对局已结算，房间已关闭。');
+        return;
+      }
+      p.hadReconnectGrace = true;
+      p.ws = null;
+      room.preview = null;
+      ws.currentRoom = null;
+      ws.playerIndex = null;
+      if (room.deadline !== null) room.remaining = Math.max(0, room.deadline - Date.now());
+      clearTurn(room);
+      const reconnectDeadline = Date.now() + RECONNECT_MS;
+      p.disconnectTimer = setTimeout(() => {
+        if (room.players[1 - index].ws?.readyState !== 1) {
+          closeRoom(room);
+        } else {
+          settle(room, { winner: sideOf(room, 1 - index) }, 'disconnect');
+        }
+      }, RECONNECT_MS);
+      broadcast(room, { type: 'opponent_disconnected', reconnectDeadline });
+      broadcast(room, stateMessage(room));
+      return;
+    }
+    settle(room, { winner: sideOf(room, 1 - index) }, 'resign');
   }
-
-  ws.currentRoom = null;
-  ws.playerIndex = null;
+  closeWithNotice(room, room.finishReason ? '对局已结算，房间已关闭。' : '玩家已离开，房间已关闭。');
 }
 
-wss.on('connection', (ws) => {
+wss.on('connection', ws => {
   ws.currentRoom = null;
   ws.playerIndex = null;
   ws.alive = true;
   ws.on('pong', () => { ws.alive = true; });
   ws.on('error', () => ws.terminate());
   let windowStart = Date.now(), messages = 0;
-  ws.on('message', (raw) => {
+  const error = message => send(ws, { type: 'error', message });
+  ws.on('message', raw => {
     if (Date.now() - windowStart >= 10000) { windowStart = Date.now(); messages = 0; }
     if (++messages > 100) { ws.close(1008, 'Too many messages'); return; }
     try {
       const msg = JSON.parse(raw.toString());
-
       if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'create') {
-        leaveRoom(ws);
-        let code;
-        do {
-          code = generateRoomCode();
-        } while (rooms.has(code));
-
-        const room = { players: [{ ws, playerIndex: 0 }], hostBlue: false };
-        newMatch(room);
-        rooms.set(code, room);
-
-        ws.currentRoom = code;
-        ws.playerIndex = 0;
-
-        send(ws, {
-          type: 'created',
-          roomCode: code,
-          playerIndex: 0
-        });
-        send(ws, stateMessage(room));
-
-        return;
-      }
-
-      if (msg.type === 'join') {
-        const code = typeof msg.roomCode === 'string' && msg.roomCode.toUpperCase();
-
-        if (!code || !rooms.has(code)) {
-          send(ws, { type: 'error', message: '房间不存在' });
-          return;
-        }
-
-        if (ws.currentRoom === code) return;
-        const room = rooms.get(code);
-
-        if (room.players.length >= 2) {
-          send(ws, { type: 'error', message: '房间已满' });
-          return;
-        }
-
-        if (ws.user && room.players.some(p => p.ws.user?.id === ws.user.id)) {
-          send(ws, { type: 'error', message: '不能用同一玄天账号与自己联机' }); return;
-        }
-        leaveRoom(ws);
-        room.players.push({ ws, playerIndex: 1 });
-
-        ws.currentRoom = code;
-        ws.playerIndex = 1;
-
-        send(ws, {
-          type: 'joined',
-          roomCode: code,
-          playerIndex: 1,
-          opponentName: room.players[0].ws.user?.username || null
-        });
-
-        const host = room.players.find(p => p.playerIndex === 0);
-        if (host) {
-          send(host.ws, { type: 'opponent_joined', opponentName: ws.user?.username || null });
-        }
-
-        send(ws, stateMessage(room));
-
-        return;
-      }
-
-      if (msg.type === 'leave') {
-        leaveRoom(ws);
-        return;
-      }
-
-      if (!ws.currentRoom || !rooms.has(ws.currentRoom)) return;
-
       const room = rooms.get(ws.currentRoom);
-
-      if (msg.type === 'sync_request') { send(ws, stateMessage(room)); return; }
-      if (msg.type === 'reset' && ws.playerIndex === 0) {
-        newMatch(room);
-        broadcast(room, stateMessage(room));
-        return;
-      }
-      if (msg.type !== 'reset_request' && (msg.matchId !== room.id || msg.ply !== room.actions.length)) return;
-      if (msg.type === 'swap' && room.players.length === 2 && !room.actions.length && !room.preview) {
-        room.hostBlue = !room.hostBlue;
-        broadcast(room, stateMessage(room));
-        return;
-      }
-      if (msg.type === 'sync' || msg.type === 'play') {
-        const side = room.hostBlue ? 1 - ws.playerIndex : ws.playerIndex;
-        if (room.players.length !== 2 || room.end || side !== room.board.currentPlayer) return;
-        if (msg.type === 'sync') {
-          const preview = readPreview(room.board, msg.state);
-          if (preview) {
-            room.preview = preview;
-            broadcast(room, stateMessage(room), ws);
+      const reserved = ws.user && seated.get(ws.user.id);
+      if (msg.type === 'resume') {
+        if (!room && reserved?.code === msg.roomCode && reserved.ranked) {
+          const index = reserved.players.findIndex(p => p.user.id === ws.user.id && !p.ws);
+          if (index >= 0) {
+            const p = reserved.players[index];
+            clearTimeout(p.disconnectTimer);
+            attach(reserved, p, ws);
+            announce(reserved, index, 'resumed');
+            if (ready(reserved)) armTurn(reserved, reserved.remaining ?? TURN_MS);
+            broadcast(reserved, stateMessage(reserved));
+            return;
           }
-          return;
         }
+        if (!room && reserved?.code === msg.roomCode && reserved.ranked) {
+          error('原连接尚未关闭，请稍后重试。'); return;
+        }
+        error('无法恢复这场对局，请返回大厅查看战绩。'); return;
+      }
+      if (msg.type === 'cancel_match') {
+        withdraw(ws);
+        send(ws, { type: 'queue', waiting: false }); return;
+      }
+      if (['quick_match', 'create', 'join'].includes(msg.type)) {
+        if (room || reserved) { error('请先结束或退出当前房间。'); return; }
+        if (ws.user && queue.has(ws.user.id) && queue.get(ws.user.id) !== ws) { error('该账号已在另一个页面匹配。'); return; }
+        if (msg.type === 'quick_match') {
+          if (!ws.user) { error('快速匹配需要登录玄天账号。'); return; }
+          for (const [id, other] of queue) {
+            if (other.readyState !== 1 || seated.has(id)) { queue.delete(id); continue; }
+            if (other === ws) continue;
+            withdraw(other); withdraw(ws);
+            const match = createRoom(true);
+            seat(match, other); seat(match, ws);
+            match.ranked = true;
+            announce(match, 0, 'matched'); announce(match, 1, 'matched');
+            armTurn(match);
+            broadcast(match, stateMessage(match));
+            return;
+          }
+          queue.set(ws.user.id, ws);
+          send(ws, { type: 'queue', waiting: true }); return;
+        }
+        if (msg.type === 'create') {
+          withdraw(ws);
+          const created = createRoom();
+          seat(created, ws);
+          announce(created, 0, 'created');
+          send(ws, stateMessage(created)); return;
+        }
+        const target = typeof msg.roomCode === 'string' && rooms.get(msg.roomCode.toUpperCase());
+        if (!target || target.quick) { error('房间不存在'); return; }
+        if (target.players.length !== 1 || target.players[0].ws.readyState !== 1) { error('房间不可加入'); return; }
+        withdraw(ws);
+        seat(target, ws);
+        target.ranked = target.players.every(p => !!p.user);
+        announce(target, 1, 'joined'); announce(target, 0, 'opponent_joined');
+        armTurn(target);
+        broadcast(target, stateMessage(target)); return;
+      }
+
+      if (msg.type === 'leave') { leaveRoom(ws); return; }
+      if (!room) return;
+      if (msg.type === 'sync_request') { send(ws, stateMessage(room)); return; }
+      if (msg.type === 'reset' || msg.type === 'reset_request') { error('联机房间不支持重开棋局。'); return; }
+      if (msg.matchId !== room.id || msg.ply !== room.actions.length || room.end || !ready(room)) return;
+      if (room.deadline && Date.now() >= room.deadline) {
+        settle(room, { winner: 1 - room.board.currentPlayer }, 'timeout'); return;
+      }
+      if (msg.type === 'swap' && !room.quick && !room.actions.length && !room.preview) {
+        room.hostBlue = !room.hostBlue;
+        broadcast(room, stateMessage(room)); return;
+      }
+      const side = sideOf(room, ws.playerIndex);
+      if (side !== room.board.currentPlayer) return;
+      if (msg.type === 'sync') {
+        const preview = readPreview(room.board, msg.state);
+        if (preview) {
+          room.preview = preview;
+          broadcast(room, stateMessage(room), ws);
+        }
+        return;
+      }
+      if (msg.type === 'play') {
         if (!Number.isInteger(msg.action) || !E.legalActions(room.board, side).includes(msg.action)) {
           send(ws, stateMessage(room));
-          send(ws, { type: 'error', message: '着法无效，已恢复服务器棋局' });
-          return;
+          error('着法无效，已恢复服务器棋局'); return;
         }
         const count = room.board.turnCount;
         E.applyAction(room.board, side, msg.action);
         room.actions.push(msg.action);
         room.preview = null;
-        room.end = E.terminalInfo(room.board);
-        if (room.end) {
+        const end = E.terminalInfo(room.board);
+        if (end) {
           room.board.currentPlayer = side;
           room.board.turnCount = count;
-          try {
-            saveRecord({ id: room.id, mode: 'p2p', end: room.end, actions: room.actions,
-              players: room.players.map(p => ({ userId: p.ws.user?.id,
-                side: room.hostBlue ? 1 - p.playerIndex : p.playerIndex })), verification: 'server' });
-          } catch (e) {
-            console.error('Saving Siege room result:', e.message);
-            broadcast(room, { type: 'error', message: '本局战绩保存失败，请联系站点管理员' });
-          }
+          settle(room, end);
+        } else {
+          armTurn(room);
+          broadcast(room, stateMessage(room));
         }
-        broadcast(room, stateMessage(room));
-        return;
       }
-
-      if (msg.type === 'reset_request') {
-        const host = room.players.find(p => p.playerIndex === 0);
-        if (host) {
-          send(host.ws, {
-            type: 'reset_request',
-            from: ws.playerIndex
-          });
-        }
-        return;
-      }
-
-    } catch { /* Ignore malformed client packets. */ }
+    } catch (err) {
+      if (!(err instanceof SyntaxError)) console.error('Siege room:', err.message);
+    }
   });
-
-  ws.on('close', () => {
-    leaveRoom(ws);
-  });
+  ws.on('close', () => leaveRoom(ws, true));
 });
-
 server.listen(PORT, HOST, () => {
   const { port } = server.address();
   console.log('Siege listening on', port);
