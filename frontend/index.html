@@ -374,8 +374,8 @@
         .profile-stat { margin: 0; padding: 14px 16px; border-radius: 13px; border: 1px solid var(--line); background: #151c17; }
         .profile-stat dt { color: var(--muted); font-size: 12px; }
         .profile-stat dd { margin: 3px 0 0; color: var(--text); font-size: clamp(19px, 3vw, 27px); font-weight: 600; font-variant-numeric: tabular-nums; }
-        .profile-stat:first-child { border-color: #d6b77d55; }
-        .profile-stat:first-child dd { color: var(--gold-light); }
+        .profile-rating { border-color: #d6b77d55; }
+        .profile-rating dd { color: var(--gold-light); }
         .profile-stat small { font-size: 11px; font-weight: 400; color: var(--muted); display: block; }
         .profile-section { padding: clamp(16px, 3vw, 25px); background: #161d18; }
         .profile-section h3 { margin: 0 0 3px; font-size: 17px; }
@@ -583,22 +583,22 @@
                 <p id="profileScope"></p>
             </div>
         </header>
-        <dl class="profile-grid">
-            <div class="profile-stat"><dt>天梯分数</dt><dd>1200 <small>初始分 · 天梯暂未开放</small></dd></div>
-            <div class="profile-stat"><dt>总对局</dt><dd id="statGames">0</dd></div>
-            <div class="profile-stat"><dt>总胜场</dt><dd id="statWins">0</dd></div>
-            <div class="profile-stat"><dt>负场</dt><dd id="statLosses">0</dd></div>
-            <div class="profile-stat"><dt>平局</dt><dd id="statDraws">0</dd></div>
-            <div class="profile-stat"><dt>胜率</dt><dd id="statRate">—</dd></div>
-        </dl>
-        <section class="profile-section" aria-labelledby="profileRecentTitle">
-            <h3 id="profileRecentTitle">近期战绩</h3>
-            <p>人机和联机各显示最近 20 局，各保留最近 3 局完整棋谱。本地双人不记战绩。</p>
-            <div class="header-actions" style="justify-content:start;margin-top:12px">
-                <button class="siege-action" id="historyAI" type="button" aria-pressed="true">人机对战</button>
-                <button class="siege-action" id="historyOnline" type="button" aria-pressed="false">联机对战</button>
+        <dl class="profile-stat profile-rating"><dt>天梯分数</dt><dd>1200 <small>初始分 · 天梯暂未开放</small></dd></dl>
+        <section class="profile-section" aria-labelledby="profileModeTitle">
+            <h3 id="profileModeTitle">对局统计</h3>
+            <div class="header-actions" id="historyModes" role="group" aria-label="战绩模式" style="justify-content:start;margin-top:12px">
+                <button class="siege-action" data-history="pve_expert" type="button" aria-pressed="true">人机 · 专家</button>
+                <button class="siege-action" data-history="pve_tongxuan" type="button" aria-pressed="false">人机 · 通玄</button>
+                <button class="siege-action" data-history="p2p" type="button" aria-pressed="false">联机对战</button>
             </div>
-            <p id="modeTotals" style="margin-top:8px"></p>
+            <dl class="profile-grid">
+                <div class="profile-stat"><dt>总对局</dt><dd id="statGames">0</dd></div>
+                <div class="profile-stat"><dt>总胜场</dt><dd id="statWins">0</dd></div>
+                <div class="profile-stat"><dt>总负场</dt><dd id="statLosses">0</dd></div>
+                <div class="profile-stat"><dt>总平局</dt><dd id="statDraws">0</dd></div>
+                <div class="profile-stat"><dt>胜率</dt><dd id="statRate">—</dd></div>
+            </dl>
+            <h3 id="profileRecentTitle">近期战绩</h3>
             <ul id="recentMatches" class="recent-matches"></ul>
             <p id="profileEmpty" hidden>还没有已完成的对局。返回棋桌开始第一局吧。</p>
         </section>
@@ -613,7 +613,7 @@
         <p class="touch-guide">手机端点击目标格移动；点击相邻格选择墙向，再点一次确认。</p>
         <details class="guide-details">
             <summary>复盘分析 · 操作指南</summary>
-            <p>随时点「复盘分析」，默认打开本模式最新一局，可切换最近 3 局。<br>
+            <p>随时点「复盘分析」，默认打开当前玩法或难度最新一局，可切换最近 3 局。<br>
             <kbd>← / →</kbd> 翻手 · <kbd>Home / End</kbd> 开局与终局 · <kbd>Esc</kbd> 退出<br>
             使用「模拟着法」，可从任一局面继续推演。</p>
         </details>
@@ -2368,13 +2368,13 @@ self.onmessage = function(e) {
         const statsText = document.getElementById('statsText');
         const key = getStatsKey();
         if (!statsText || !stats[key]) return;
-        if (player?.kind === 'account' && !accountRecords) {
+        if (player?.kind === 'account' && !accountRecords?.[key]) {
             statsText.textContent = '账号战绩暂未载入';
             return;
         }
-        const s = player?.kind === 'account' ? accountRecords[game.mode].totals : stats[key];
+        const s = player?.kind === 'account' ? accountRecords[key].totals : stats[key];
         const modeLabel = game.mode === 'pve'
-            ? (player?.kind === 'account' ? '人机' : ({ expert: '专家', tongxuan: '通玄' }[aiDifficulty] || '专家'))
+            ? ({ expert: '专家', tongxuan: '通玄' }[aiDifficulty] || '专家')
             : getModeLabel();
         statsText.textContent =
             `[${modeLabel}] 您 ${s.wins} 胜 - ${getOpponentLabel()} ${s.losses} 胜`;
@@ -2883,19 +2883,24 @@ self.onmessage = function(e) {
         return out;
     }
 
+    const RECORD_MODES = ['pve_expert', 'pve_tongxuan', 'p2p'];
+    function splitLocalRecords(store, limit) {
+        return Object.fromEntries(RECORD_MODES.map(key => {
+            const previous = key === 'p2p' ? [] : (store.pve || []).filter(rec =>
+                rec?.difficulty === key.slice(4));
+            return [key, (store[key] || previous).slice(0, limit)];
+        }));
+    }
     function loadReplayStore() {
-        try {
-            if (player.kind === 'account') {
-                return { pve: accountRecords?.pve.recent.filter(x => x.blob) || [],
-                    p2p: accountRecords?.p2p.recent.filter(x => x.blob) || [] };
-            }
-            const raw = localStorage.getItem(playerKey(LS_REPLAY_KEY));
-            if (raw) {
-                const o = JSON.parse(raw);
-                return { pve: o.pve || [], pvp: o.pvp || [], p2p: o.p2p || [] };
-            }
-        } catch (e) {}
-        return { pve: [], pvp: [], p2p: [] };
+        if (player.kind === 'account') return Object.fromEntries(RECORD_MODES.map(key =>
+            [key, accountRecords?.[key]?.recent.filter(rec => rec.blob) || []]));
+        return splitLocalRecords(readLocal(LS_REPLAY_KEY, {}), REPLAY_KEEP);
+    }
+    function loadGuestHistory() {
+        const history = splitLocalRecords(readLocal('siege.history', {}), 20);
+        const replays = loadReplayStore();
+        return Object.fromEntries(RECORD_MODES.map(key =>
+            [key, history[key].length ? history[key] : replays[key].map(({ blob, ...record }) => record)]));
     }
     function saveStats() {
         try { localStorage.setItem(playerKey(LS_STATS_KEY), JSON.stringify(stats)); } catch (e) {}
@@ -2928,20 +2933,14 @@ self.onmessage = function(e) {
                 } else void refreshRecords();
                 return;
             }
-            const history = readLocal('siege.history', Object.fromEntries(['pve', 'p2p'].map(mode =>
-                [mode, (loadReplayStore()[mode] || []).map(({ blob, ...rec }) => rec)])));
-            history[game.mode] = [{ ts: Date.now(), mode: game.mode, difficulty: game.mode === 'pve' ? aiDifficulty : null,
-                winner: game.winner, selfIdx: localIdx() }, ...history[game.mode]].slice(0, 20);
-            writeLocal('siege.history', history);    // 模拟尾巴没并进真实档案
+            const key = getStatsKey();
+            const rec = { ts: Date.now(), mode: game.mode, difficulty: game.mode === 'pve' ? aiDifficulty : null,
+                winner: game.winner, selfIdx: localIdx() };
+            const history = loadGuestHistory();
+            history[key] = [rec, ...history[key]].slice(0, 20);
+            writeLocal('siege.history', history);
             const store = loadReplayStore();
-            const list = store[game.mode] || (store[game.mode] = []);
-            list.unshift({
-                ts: Date.now(), mode: game.mode,
-                difficulty: game.mode === 'pve' ? aiDifficulty : null,
-                winner: game.winner, selfIdx: localIdx(),
-                blob: framesToBlob(replay.frames)
-            });
-            store[game.mode] = list.slice(0, REPLAY_KEEP);
+            store[key] = [{ ...rec, blob: framesToBlob(replay.frames) }, ...store[key]].slice(0, REPLAY_KEEP);
             localStorage.setItem(playerKey(LS_REPLAY_KEY), JSON.stringify(store));
         } catch (e) { /* 配额/无痕模式：尽力而为，存不下不影响对局 */ }
     }
@@ -3255,7 +3254,7 @@ self.onmessage = function(e) {
     }
     function renderGameSelector() {
         if (!rpGamesRow) return;
-        const list = loadReplayStore()[game.mode] || [];
+        const list = replay.storedGames;
         rpGamesRow.innerHTML = '';
         // 存档滚动作废时（隐私模式/配额满）才退回当局内存态，避免一格不剩
         const liveOnly = !list.length && replay.showLive && replay.liveFrames && replay.liveFrames.length >= 2;
@@ -3281,7 +3280,7 @@ self.onmessage = function(e) {
             if (!replay.liveFrames || replay.liveFrames.length < 2) return;
             frames = replay.liveFrames.slice();
         } else {
-            const rec = (loadReplayStore()[game.mode] || [])[i];
+            const rec = replay.storedGames[i];
             if (!rec) return;
             if (rec.difficulty) aiDifficulty = rec.difficulty;   // 模型口径随这局的难度切换
             if (typeof rec.selfIdx === 'number') replay.selfIdx = rec.selfIdx;
@@ -3304,13 +3303,14 @@ self.onmessage = function(e) {
     function enterReplay() {
         if (replay.active || game.aiThinking) return;
         recordReplayFrame();
-        const list = loadReplayStore()[game.mode] || [];
+        const list = loadReplayStore()[getStatsKey()] || [];
         if (!list.length && replay.frames.length < 2) {
             statusMessage.textContent = '⚠ 本模式还没有可复盘的对局（下完一局自动存，滚动留最近 3 局）';
             return;
         }
         replay.saved = captureLiveGame();                 // 正在下的这盘收好，退出复盘还原
         replay.active = true;
+        replay.storedGames = list;
         resetSim(true);                                   // 磁带退回整局：上一条模拟尾巴不带进这次复盘
         replay.liveFrames = replay.frames.slice();
         replay.showLive = !list.length && replay.frames.length >= 2;   // 存档可用就不挂「本局」，免得和最新一局重复
@@ -4602,9 +4602,12 @@ self.onmessage = function(e) {
         try { sessionStorage.removeItem(GUEST_KEY); } catch {}
     }
 
-    let historyMode = 'pve';
-    document.getElementById('historyAI').onclick = () => { historyMode = 'pve'; renderProfile(); };
-    document.getElementById('historyOnline').onclick = () => { historyMode = 'p2p'; renderProfile(); };
+    let historyMode = 'pve_expert';
+    const historyButtons = document.querySelectorAll('#historyModes [data-history]');
+    for (const button of historyButtons) button.onclick = () => {
+        historyMode = button.dataset.history;
+        renderProfile();
+    };
     function readLocal(key, fallback) {
         try { return JSON.parse(localStorage.getItem(playerKey(key))) ?? fallback; }
         catch { return fallback; }
@@ -4662,10 +4665,8 @@ self.onmessage = function(e) {
     function renderProfile() {
         const account = player.kind === 'account';
         const zero = { wins: 0, losses: 0, draws: 0 };
-        const ai = account ? accountRecords?.pve.totals || zero : Object.fromEntries(
-            Object.keys(zero).map(k => [k, stats.pve_expert[k] + stats.pve_tongxuan[k]]));
-        const online = account ? accountRecords?.p2p.totals || zero : stats.p2p;
-        const { wins, losses, draws } = Object.fromEntries(Object.keys(zero).map(k => [k, ai[k] + online[k]]));
+        const selected = account ? accountRecords?.[historyMode] : null;
+        const { wins, losses, draws } = (account ? selected?.totals : stats[historyMode]) || zero;
         const games = wins + losses + draws;
         document.getElementById('profileName').textContent = player.username;
         document.getElementById('profileScope').textContent = !account
@@ -4677,14 +4678,9 @@ self.onmessage = function(e) {
         for (const [key, value] of Object.entries({
             statGames: games, statWins: wins, statLosses: losses, statDraws: draws,
             statRate: games ? (wins / games * 100).toFixed(1) + '%' : '—'
-        })) document.getElementById(key).textContent = account && !accountRecords ? '—' : value;
-        document.getElementById('historyAI').setAttribute('aria-pressed', historyMode === 'pve');
-        document.getElementById('historyOnline').setAttribute('aria-pressed', historyMode === 'p2p');
-        const selected = historyMode === 'pve' ? ai : online;
-        document.getElementById('modeTotals').textContent = account && !accountRecords ? ''
-            : selected.wins + ' 胜 · ' + selected.losses + ' 负 · ' + selected.draws + ' 平';
-        const recent = account ? accountRecords?.[historyMode].recent || [] :
-            readLocal('siege.history', {})[historyMode] || loadReplayStore()[historyMode] || [];
+        })) document.getElementById(key).textContent = account && !selected ? '—' : value;
+        for (const button of historyButtons) button.setAttribute('aria-pressed', button.dataset.history === historyMode);
+        const recent = account ? selected?.recent || [] : loadGuestHistory()[historyMode];
         const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
         const list = document.getElementById('recentMatches');
         list.replaceChildren();
@@ -4705,7 +4701,7 @@ self.onmessage = function(e) {
             row.append(badge, label, time);
             list.append(row);
         }
-        document.getElementById('profileEmpty').hidden = recent.length > 0 || (account && !accountRecords);
+        document.getElementById('profileEmpty').hidden = recent.length > 0 || (account && !selected);
     }
 
     function renderScreen(moveFocus = false) {

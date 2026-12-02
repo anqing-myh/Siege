@@ -177,24 +177,29 @@ test('account summaries keep 20 displayed results and three replays per mode; ou
   for (let i = 0; i < 22; i++) {
     now++;
     assert.equal(records.save({ ...base, id: 'ai:' + i }), true);
+    now++;
+    assert.equal(records.save({ ...base, id: 'tx:' + i, difficulty: 'tongxuan' }), true);
   }
   assert.equal(records.save({ ...base, id: 'ai:1' }), false);
   assert.equal(records.save({ ...base, id: 'guest', players: [{ side: 1 }] }), false);
   assert.equal(records.save({ ...base, id: 'online', mode: 'p2p', verification: 'server' }), true);
+  assert.equal(records.save({ ...base, id: 'local', mode: 'pvp' }), false);
   const profile = records.profile('player');
-  assert.equal(Object.values(profile.pve.totals).reduce((a, b) => a + b), 22);
-  assert.equal(profile.pve.recent.length, 20);
-  assert.equal(profile.pve.recent.filter(x => x.blob).length, 3);
+  for (const difficulty of ['expert', 'tongxuan']) {
+    const bucket = profile['pve_' + difficulty];
+    assert.equal(Object.values(bucket.totals).reduce((a, b) => a + b), 22);
+    assert.equal(bucket.recent.length, 20);
+    assert.equal(bucket.recent.filter(x => x.blob).length, 3);
+    assert.ok(bucket.recent.every(x => x.mode === 'pve' && x.difficulty === difficulty));
+  }
   assert.equal(profile.p2p.recent.length, 1);
-  assert.equal(records.profile('other').pve.recent.length, 0);
+  assert.equal(records.profile('other').pve_expert.recent.length, 0);
   await records.flush();
   assert.equal(sent.length, 0);
   fail = false;
   now += 10001;
-  await records.flush();
-  await records.flush();
-  await records.flush();
-  assert.equal(sent.length, 23);
-  assert.equal(new Set(sent.map(x => x.matchId)).size, 23);
+  for (let i = 0; i < 6; i++) await records.flush();
+  assert.equal(sent.length, 45);
+  assert.equal(new Set(sent.map(x => x.matchId)).size, 45);
   assert.ok(sent.every(x => x.players.length === 1 && x.players[0].ratingDelta === 0));
 });

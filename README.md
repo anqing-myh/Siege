@@ -128,6 +128,6 @@ systemctl restart siege.service
 
 上线前在宝塔 root 终端运行 `install -d -m 0700 -o www -g www /var/lib/siege`，然后再推送触发部署。生产默认在 `/var/lib/siege/matches.sqlite` 自动初始化 SQLite；不用安装或启动数据库服务，也不改主站已有的账号库。自定义 `SIEGE_DB_FILE` 时请提前建立父目录并给服务用户写权限。数据库和 WAL 不进入仓库；用 SQLite 在线备份功能备份，不直接复制正在使用的单个数据库文件。
 
-围城按用户 ID 入库，通过已有 Siege 客户端密钥异步同步主站 `POST /api/game/siege/matches`。游客不入库；仅人机和联机，胜负按完整合法棋局计算。人机是在浏览器对战，重放只能证明走法合法，不能证明电脑实际走了这些棋；不用于天梯。联机使用服务器权威盘面。围城个人主页展示每模式最近 20 局，各保存最近 3 局完整棋谱；累计统计不会随列表滚动而减少。旧本地账号战绩不自动导入。
+围城按用户 ID 入库，通过已有 Siege 客户端密钥异步同步主站 `POST /api/game/siege/matches`。游客不入库；仅人机和联机，胜负按完整合法棋局计算。人机是在浏览器对战，重放只能证明走法合法，不能证明电脑实际走了这些棋；不用于天梯。联机使用服务器权威盘面。围城个人主页按专家、通玄、联机分别展示累计统计与最近 20 局，各保存最近 3 局完整棋谱。本地双人不记战绩。已有账号战绩自动按难度拆分；此前已滚动清除的完整棋谱不能恢复。旧本地账号战绩不自动导入。
 
-给主站：上报 `season=alltime`、`ratingDelta=0`，`players[].details` 包含 `mode`（pve/p2p）、`difficulty`（专家/通玄代码或 null）、`playedAt`（Unix 毫秒）、`plies`、`side`、`verification`（legal-replay/server）。用主站数据库中本用户 Siege 的赛季结果，按 mode 分组汇总胜负平，再分别按 playedAt 取最近 20 条；查询只返回当前登录用户的数据。已有上报 API 无需改，主站需新增围城档案卡及近期数据查询，围城当前先显示 1200；主站现有普通游戏默认 1000，需给 siege/alltime 配置 1200 并照顾此前零分记录建出的 1000 档案。不要把上述休闲局纳入未来天梯评分。
+给主站：上报 `season=alltime`、`ratingDelta=0`，`players[].details` 包含 `mode`（pve/p2p）、`difficulty`（专家/通玄代码或 null）、`playedAt`（Unix 毫秒）、`plies`、`side`、`verification`（legal-replay/server）。用主站数据库中本用户 Siege 的赛季结果，按 mode 与 difficulty 分为 pve/expert、pve/tongxuan、p2p/null 三组，汇总胜负平，再分别按 playedAt 取最近 20 条；查询只返回当前登录用户的数据。已有上报 API 无需改，主站需新增围城档案卡及近期数据查询，围城当前先显示 1200；主站现有普通游戏默认 1000，需给 siege/alltime 配置 1200 并照顾此前零分记录建出的 1000 档案。不要把上述休闲局纳入未来天梯评分。
