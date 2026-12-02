@@ -9,11 +9,18 @@ const { createAuth } = require('./auth');
 test('same-origin guest clients create, join and sync a room', { timeout: 10000 }, async t => {
   const origin = 'http://localhost:8090';
   const child = spawn(process.execPath, ['server.js'], {
-    cwd: __dirname, env: { ...process.env, HOST: '127.0.0.1', PORT: '0', PUBLIC_ORIGIN: origin, XUANTIAN_CLIENT_SECRET: '' }
+    cwd: __dirname,
+    env: { ...process.env, HOST: '127.0.0.1', PORT: '0', PUBLIC_ORIGIN: origin, XUANTIAN_CLIENT_SECRET: '' },
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc']
   });
   t.after(() => child.kill());
-  const [line] = await once(child.stdout, 'data');
-  const port = Number(line.toString().trim().split(' ').at(-1));
+  const { type, port } = await new Promise((resolve, reject) => {
+    child.once('message', resolve);
+    child.once('error', reject);
+    child.once('exit', (code, signal) => reject(new Error(`Siege exited before listening: ${signal || code}`)));
+  });
+  assert.equal(type, 'listening');
+  assert.ok(Number.isInteger(port) && port > 0);
   assert.equal(await (await fetch('http://127.0.0.1:' + port + '/healthz')).text(), 'ok');
   const wsURL = 'ws://127.0.0.1:' + port + '/ws';
   const a = new WebSocket(wsURL, { origin }), b = new WebSocket(wsURL, { origin });

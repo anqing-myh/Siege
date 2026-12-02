@@ -227,4 +227,8 @@ wss.on('connection', (ws) => {
   });
 });
 
-server.listen(PORT, HOST, () => console.log('Siege listening on', server.address().port));
+server.listen(PORT, HOST, () => {
+  const { port } = server.address();
+  console.log('Siege listening on', port);
+  if (process.connected) process.send({ type: 'listening', port });
+});
