@@ -333,10 +333,77 @@
         @media (prefers-reduced-motion: reduce) {
             button, .side-cap, .side-switch .knob, #aiProgressFill { transition: none; }
         }
+
+        /* The entry, table and player dossier share the same olive-and-brass palette. */
+        [hidden] { display: none !important; }
+        a:focus-visible { outline: 2px solid var(--gold-light); outline-offset: 4px; }
+        .header-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+        .identity-label { color: var(--gold-light); overflow-wrap: anywhere; min-width: 0; }
+        .lobby-card, .profile-section, .profile-hero {
+            width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 18px;
+            background: linear-gradient(150deg, #303729, #1a211c 68%);
+        }
+        .lobby-card { width: min(100%, 472px); align-self: center; padding: 26px; }
+        .lobby-card h2, .profile-hero h2 { margin: 8px 0; font-size: clamp(24px, 4vw, 34px); line-height: 1.25; letter-spacing: .08em; }
+        .lobby-card p, .profile-hero p, .profile-section p { color: var(--muted); margin: 0; }
+        .entry-actions { display: grid; gap: 10px; margin: 22px 0 16px; }
+        .siege-action {
+            display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+            padding: 9px 14px; min-height: 40px; border: 1px solid #d6b77d42;
+            border-radius: 10px; background: #d6b77d09; color: var(--gold-light);
+            font: inherit; font-weight: 600; text-decoration: none; text-align: center;
+        }
+        .siege-action:hover { background: #d6b77d22; border-color: #d6b77d8a; }
+        .siege-action.primary { background: linear-gradient(135deg, #ead3a1, #bd9860); color: #24271e; }
+        .siege-action.primary:hover { background: var(--gold-light); }
+        .entry-note { padding-top: 12px; border-top: 1px solid var(--line); font-size: 12px; }
+        .entry-error { margin-top: 8px !important; color: var(--gold-light) !important; font-size: 12px; }
+        .game-container[data-view="lobby"] :is(.mode-select,.info-panel,#aiControlBar,#bottomBar,.table-note,.keyboard-guide,.touch-guide,.guide-details),
+        .game-container[data-view="profile"] :is(.mode-select,#boardRow,.info-panel,#aiControlBar,#bottomBar,.table-note,.keyboard-guide,.touch-guide,.guide-details) { display: none !important; }
+        .game-container[data-view="lobby"] #boardRow { pointer-events: none; }
+        #playerProfile { width: 100%; grid-column: 1 / -1; display: grid; gap: 16px; }
+        .profile-hero { padding: clamp(18px, 4vw, 32px); display: flex; align-items: center; gap: 16px; }
+        .profile-crest {
+            width: 56px; height: 56px; flex: none; padding: 6px; border: 1px solid #d6b77d55;
+            border-radius: 15px; background: #181e18;
+        }
+        .profile-heading { min-width: 0; flex: 1; }
+        .profile-heading h2 { overflow-wrap: anywhere; }
+        .profile-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+        .profile-stat { margin: 0; padding: 14px 16px; border-radius: 13px; border: 1px solid var(--line); background: #151c17; }
+        .profile-stat dt { color: var(--muted); font-size: 12px; }
+        .profile-stat dd { margin: 3px 0 0; color: var(--text); font-size: clamp(19px, 3vw, 27px); font-weight: 600; font-variant-numeric: tabular-nums; }
+        .profile-stat:first-child { border-color: #d6b77d55; }
+        .profile-stat:first-child dd { color: var(--gold-light); }
+        .profile-stat small { font-size: 11px; font-weight: 400; color: var(--muted); display: block; }
+        .profile-section { padding: clamp(16px, 3vw, 25px); background: #161d18; }
+        .profile-section h3 { margin: 0 0 3px; font-size: 17px; }
+        .profile-section p { font-size: 12px; }
+        .recent-matches { list-style: none; margin: 10px 0 0; padding: 0; }
+        .recent-matches li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+        .recent-matches time { margin-left: auto; font-size: 12px; color: var(--muted); text-align: right; }
+        .match-result { min-width: 28px; text-align: center; border-radius: 6px; background: #d6b77d18; color: var(--gold-light); font-weight: 600; }
+        .match-result.win { background: #9dc49422; color: #b7d7a9; }
+        .match-result.loss { background: #ed85801a; color: #f0a8a2; }
+        @media (min-width: 1000px) {
+            .game-container[data-view="lobby"] { grid-template-columns: minmax(0, 1fr) 340px; }
+            .game-container[data-view="lobby"]:not(:has(#boardRow.in-replay)) #boardRow { grid-row: 2; }
+            .game-container[data-view="lobby"] .lobby-card { grid-column: 2; grid-row: 2; }
+            .game-container:is([data-view="lobby"], [data-view="profile"]):not(:has(#boardRow.in-replay)) .footer { grid-row: 3; }
+        }
+        @media (max-width: 599px) {
+            .lobby-card { padding: 18px; }
+            .header-actions .identity-label { flex-basis: 100%; text-align: right; font-size: 12px; }
+            .header-actions { gap: 5px; }
+            .header-actions .siege-action { min-height: 34px; padding: 4px 8px; font-size: 11px; }
+            .profile-hero { flex-wrap: wrap; }
+            .profile-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .profile-stat { padding: 11px 12px; }
+        }
     </style>
 </head>
 <body>
-<div class="game-container">
+<main class="game-container" id="siegeApp" data-view="lobby">
     <header class="site-header">
         <div class="brand">
             <span class="brand-mark" aria-hidden="true"><i class="mark-red"></i><i class="mark-blue"></i></span>
@@ -349,6 +416,11 @@
             <p>方寸之间，胜负由你</p>
             <div class="header-meta">7 × 7 棋盘<b>·</b>1 v 1 策略博弈</div>
         </div>
+        <nav class="header-actions" id="playerNav" aria-label="围城账号" hidden>
+            <span class="identity-label" id="accountLabel"></span>
+            <a class="siege-action" id="profileLink" href="#profile">个人主页</a>
+            <button type="button" class="siege-action" id="accountLogout">退出</button>
+        </nav>
     </header>
     <nav class="mode-select" aria-label="对战模式">
         <button class="mode-btn" data-mode="pvp"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 4a3 3 0 0 1 0 6M21 21v-3a6 6 0 0 0-4-5.65"/></svg>本地双人</button>
@@ -360,7 +432,7 @@
         <div class="board-wrapper">
             <div class="coord coord-top" id="coordTop" aria-hidden="true"></div>
             <div class="coord coord-left" id="coordLeft" aria-hidden="true"></div>
-            <canvas id="boardCanvas" width="420" height="420" role="img" aria-label="围城 7×7 对战棋盘"></canvas>
+            <canvas id="boardCanvas" width="420" height="420" tabindex="-1" role="img" aria-label="围城 7×7 对战棋盘"></canvas>
         </div>
         <canvas id="areaBar" width="46" height="420" title="期望最终面积差（己方视角，单位：格，中线 0）" style="display:none"></canvas>
         <aside id="analysisPanel">
@@ -413,9 +485,6 @@
                 </div>
             </div>
             <div class="btn-group">
-                <span id="accountLabel" hidden></span>
-                <a class="btn-restart" id="accountLogin" href="/auth/login" hidden>玄天账号登录</a>
-                <button class="btn-restart" id="accountLogout" hidden>退出</button>
                 <button class="btn-restart" id="restartBtn">🔄 新游戏</button>
                 <button class="btn-restart" id="rulesBtn">📖 规则</button>
             </div>
@@ -492,6 +561,42 @@
         <p><strong>筑墙</strong><span>沿格线封锁，逐步构建你的疆界。</span></p>
         <p><strong>取胜</strong><span>双方分隔后，区域更大的一方获胜。</span></p>
     </aside>
+    <section class="lobby-card" id="entryPanel" aria-labelledby="entryTitle">
+        <div class="eyebrow">围城 · 对弈大厅</div>
+        <h2 id="entryTitle">选择入场方式</h2>
+        <p>登录玄天账号，或以游客身份进入棋桌。</p>
+        <div class="entry-actions">
+            <a class="siege-action primary" id="accountLogin" href="/auth/login">玄天账号登录</a>
+            <a class="siege-action" id="accountRegister" href="/auth/register">注册玄天账号</a>
+            <button type="button" class="siege-action" id="guestLogin">游客登录</button>
+        </div>
+        <p class="entry-note">游客也能体验人机、本地双人和好友联机。</p>
+        <p class="entry-error" id="entryStatus" role="status" hidden></p>
+    </section>
+    <section id="playerProfile" aria-labelledby="profileName" hidden>
+        <header class="profile-hero">
+            <img class="profile-crest" src="/favicon.ico" alt="" width="56" height="56">
+            <div class="profile-heading">
+                <div class="eyebrow">围城 · 玩家档案</div>
+                <h2 id="profileName" tabindex="-1"></h2>
+                <p id="profileScope"></p>
+            </div>
+        </header>
+        <dl class="profile-grid">
+            <div class="profile-stat"><dt>天梯分数</dt><dd>1200 <small>初始分 · 天梯暂未开放</small></dd></div>
+            <div class="profile-stat"><dt>总对局</dt><dd id="statGames">0</dd></div>
+            <div class="profile-stat"><dt>总胜场</dt><dd id="statWins">0</dd></div>
+            <div class="profile-stat"><dt>负场</dt><dd id="statLosses">0</dd></div>
+            <div class="profile-stat"><dt>平局</dt><dd id="statDraws">0</dd></div>
+            <div class="profile-stat"><dt>胜率</dt><dd id="statRate">—</dd></div>
+        </dl>
+        <section class="profile-section" aria-labelledby="profileRecentTitle">
+            <h3 id="profileRecentTitle">近期战绩</h3>
+            <p>每种玩法最多保留 3 局棋谱；本地双人按红方视角计入战绩。</p>
+            <ul id="recentMatches" class="recent-matches"></ul>
+            <p id="profileEmpty" hidden>还没有已完成的对局。返回棋桌开始第一局吧。</p>
+        </section>
+    </section>
     <footer class="footer">
         <div class="keyboard-guide" aria-label="键盘操作">
             <span><kbd>W A S D</kbd> 移动</span>
@@ -506,13 +611,14 @@
             <kbd>← / →</kbd> 翻手 · <kbd>Home / End</kbd> 开局与终局 · <kbd>Esc</kbd> 退出<br>
             使用「模拟着法」，可从任一局面继续推演。</p>
         </details>
-        <div class="site-footer">SIEGE <span>/</span> Version 3.3.1 · 2026-11-10 <span>/</span> 玄灵 · 感谢游玩</div>
+        <div class="site-footer">SIEGE <span>/</span> Version 4.0.0 · 更新于 2026-12-2 <span>/</span> 玄灵 · 感谢游玩</div>
     </footer>
-</div>
+</main>
 <script>
 (function() {
     // ========== 配置：部署后修改这里的地址 ==========
     // ?server=ws://127.0.0.1:3000 只在本机有效（联调/冒烟测试用），线上仍然走写死的地址。
+    let player = null;
     const SERVER_URL = new URL('/ws', location.href);
     SERVER_URL.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 
@@ -1914,6 +2020,7 @@ self.onmessage = function(e) {
 
     // ---- 是否允许当前玩家操作 ----
     function canOperate() {
+        if (!player || location.hash === '#profile') return false;
         if (replay.sim.on) return simAtEnd();   // 模拟着法：红蓝都由人走，所以不看本地玩家、也不看行棋方是谁
         if (replay.active) return false;
         if (game.gameOver) return false;
@@ -2021,15 +2128,19 @@ self.onmessage = function(e) {
             else game.winner = 'draw';
             game.players[0].regionSize = s0;
             game.players[1].regionSize = s1;
-            if (!game.resultRecorded && !replay.active) {   // 复盘/模拟里走到终局不是战绩，且不置位：真实结果退出后仍只记一次
-                recordGameResult();
-                game.resultRecorded = true;
-            }
-            recordReplayFrame();   // 终局这一手不走 endTurn，帧要在这里落
-            if (!replay.active) persistReplayGame();   // 本地滚动存最近 3 局（战绩已在 recordGameResult 落盘）
+            captureFinishedGame();
             return true;
         }
         return false;
+    }
+    function captureFinishedGame() {
+        recordReplayFrame();
+        if (!player || !game.gameOver || replay.active || game.resultRecorded) return;
+        if (![0, 1, 'draw'].includes(game.winner)) return;
+        game.resultRecorded = true;
+        recordGameResult();
+        persistReplayGame();
+        if (location.hash === '#profile') renderProfile();
     }
     // ---- 绘制 ----
     function drawBoard() {
@@ -2641,6 +2752,10 @@ self.onmessage = function(e) {
      */
     const LS_STATS_KEY = 'siege.stats.v1';
     const LS_REPLAY_KEY = 'siege.replays.v1';
+    const GUEST_KEY = 'siege.guest';
+    function playerKey(key) {
+        return key + (player.kind === 'account' ? '.account.' + player.id : '.guest');
+    }
     const REPLAY_KEEP = 3;
     const FRAME_KEY_BYTES = 54;
 
@@ -2747,7 +2862,7 @@ self.onmessage = function(e) {
 
     function loadReplayStore() {
         try {
-            const raw = localStorage.getItem(LS_REPLAY_KEY);
+            const raw = localStorage.getItem(playerKey(LS_REPLAY_KEY));
             if (raw) {
                 const o = JSON.parse(raw);
                 return { pve: o.pve || [], pvp: o.pvp || [], p2p: o.p2p || [] };
@@ -2756,11 +2871,11 @@ self.onmessage = function(e) {
         return { pve: [], pvp: [], p2p: [] };
     }
     function saveStats() {
-        try { localStorage.setItem(LS_STATS_KEY, JSON.stringify(stats)); } catch (e) {}
+        try { localStorage.setItem(playerKey(LS_STATS_KEY), JSON.stringify(stats)); } catch (e) {}
     }
     function loadStats() {
         try {
-            const raw = localStorage.getItem(LS_STATS_KEY);
+            const raw = localStorage.getItem(playerKey(LS_STATS_KEY));
             if (raw) {
                 const o = JSON.parse(raw);
                 for (const k in stats) if (o[k]) {
@@ -2785,7 +2900,7 @@ self.onmessage = function(e) {
                 blob: framesToBlob(replay.frames)
             });
             store[game.mode] = list.slice(0, REPLAY_KEEP);
-            localStorage.setItem(LS_REPLAY_KEY, JSON.stringify(store));
+            localStorage.setItem(playerKey(LS_REPLAY_KEY), JSON.stringify(store));
         } catch (e) { /* 配额/无痕模式：尽力而为，存不下不影响对局 */ }
     }
 
@@ -3688,7 +3803,7 @@ self.onmessage = function(e) {
     }
 
     function aiTurn() {
-        if (game.mode !== 'pve' || game.currentPlayer === pveHumanIdx || replay.active || game.gameOver || game.aiThinking) return;
+        if (!player || game.mode !== 'pve' || game.currentPlayer === pveHumanIdx || replay.active || game.gameOver || game.aiThinking) return;
         const id = ++nnToken;
         let resolved = false;
         game.aiThinking = true;
@@ -3881,10 +3996,15 @@ self.onmessage = function(e) {
     }
 
     function applyNetworkState(state) {
+        if (!player) return;
         if (replay.active) {
             // 复盘期间对端的同步不能盖掉回放棋盘；但对方已经开新局（终局标记消失）就自动退出复盘跟上进来
             if (state.gameOver) return;
             exitReplay();
+        }
+        if (game.gameOver && !state.gameOver) {
+            game.resultRecorded = false;
+            replay.frames = [];
         }
         hostBlue = !!state.hostBlue;      // 谁点了开关都通过同步换边，两边永远不会各以为自己是红
         game.board = state.board;
@@ -3900,7 +4020,7 @@ self.onmessage = function(e) {
         game.turnCount = state.turnCount;
         game.aiThinking = false;
 
-        recordReplayFrame();
+        captureFinishedGame();
         updateUI();
         drawBoard();
     }
@@ -4133,8 +4253,10 @@ self.onmessage = function(e) {
     // ---- 电脑端键盘事件 ----
     if (!isMobile) {
         document.addEventListener('keydown', (e) => {
-            if (isTypingInRoomCodeInput(e)) return;
+            if (!player || location.hash === '#profile' ||
+                e.target.closest?.('input, select, textarea')) return;
             const key = e.key;
+            if (key === ' ' && e.target.closest?.('button, a, summary')) return;
             if (replay.active) {          // 复盘里键盘只管翻手；开了模拟着法才把 WASD/J/空格/Q 交给棋盘
                 if (key === 'ArrowLeft') { e.preventDefault(); stepPrev(); return; }
                 if (key === 'ArrowRight') { e.preventDefault(); stepNext(); return; }
@@ -4418,32 +4540,139 @@ self.onmessage = function(e) {
         overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
     }
 
+    const app = document.getElementById('siegeApp');
     const accountLabel = document.getElementById('accountLabel');
-    const accountLogin = document.getElementById('accountLogin');
-    const accountLogout = document.getElementById('accountLogout');
-    async function refreshAccount() {
-        try {
-            const response = await fetch('/auth/me', { cache: 'no-store' });
-            if (!response.ok) return;
-            const { enabled, user } = await response.json();
-            accountLabel.textContent = user ? user.username : '';
-            accountLabel.hidden = !user;
-            accountLogin.hidden = !enabled || !!user;
-            accountLogout.hidden = !user;
-        } catch { /* Account service failure does not block the game. */ }
-    }
-    accountLogout.addEventListener('click', async () => {
-        try {
-            const response = await fetch('/auth/logout', { method: 'POST' });
-            if (response.ok) location.reload();
-        } catch { /* Leave the account UI in place and allow retry. */ }
-    });
-    refreshAccount();
+    const profileLink = document.getElementById('profileLink');
+    const guestButton = document.getElementById('guestLogin');
+    const logoutButton = document.getElementById('accountLogout');
+    const entryStatus = document.getElementById('entryStatus');
 
-    // ---- 启动 ----
-    // 注意：需要在 #p2pRoomPanel 隐藏的状态下初始化
-    loadStats();        // 战绩从本地缓存读回（读不到就用默认 0）
+    function clearGuest() {
+        try { sessionStorage.removeItem(GUEST_KEY); } catch {}
+    }
+
+    function renderProfile() {
+        const { wins, losses, draws } = Object.values(stats).reduce((total, bucket) => {
+            for (const key of ['wins', 'losses', 'draws']) total[key] += Math.max(0, bucket[key]);
+            return total;
+        }, { wins: 0, losses: 0, draws: 0 });
+        const games = wins + losses + draws;
+        document.getElementById('profileName').textContent = player.username;
+        document.getElementById('profileScope').textContent = player.kind === 'account'
+            ? '玄天账号 · 战绩仅保存在当前浏览器，不跨设备同步。'
+            : '游客身份 · 战绩仅保存在当前浏览器，不会并入玄天账号。';
+        for (const [key, value] of Object.entries({
+            statGames: games, statWins: wins, statLosses: losses, statDraws: draws,
+            statRate: games ? (wins / games * 100).toFixed(1) + '%' : '—'
+        })) document.getElementById(key).textContent = value;
+        const recent = Object.values(loadReplayStore()).flat()
+            .filter(rec => rec && Number.isFinite(rec.ts)).sort((a, b) => b.ts - a.ts);
+        const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+        const list = document.getElementById('recentMatches');
+        list.replaceChildren();
+        for (const rec of recent) {
+            const row = document.createElement('li');
+            const [mode, result] = gameTag(0, rec).split('·');
+            const badge = document.createElement('span');
+            badge.className = 'match-result ' + (result === '胜' ? 'win' : result === '负' ? 'loss' : '');
+            badge.textContent = result;
+            const label = document.createElement('span');
+            label.textContent = rec.mode === 'pve' ? '人机 · ' + mode : rec.mode === 'p2p' ? '联机对战' : '本地双人';
+            const time = document.createElement('time');
+            const date = new Date(rec.ts);
+            if (Number.isFinite(date.getTime())) {
+                time.dateTime = date.toISOString();
+                time.textContent = dateFormat.format(date);
+            }
+            row.append(badge, label, time);
+            list.append(row);
+        }
+        document.getElementById('profileEmpty').hidden = recent.length > 0;
+    }
+
+    function renderScreen(moveFocus = false) {
+        const profile = !!player && location.hash === '#profile';
+        app.dataset.view = player ? (profile ? 'profile' : 'game') : 'lobby';
+        document.title = profile ? '个人主页 · 围城' : '围城 · SIEGE';
+        document.getElementById('entryPanel').hidden = !!player;
+        document.getElementById('playerNav').hidden = !player;
+        document.getElementById('playerProfile').hidden = !profile;
+        accountLabel.textContent = player?.username || '';
+        profileLink.href = profile ? '#game' : '#profile';
+        profileLink.textContent = profile ? '返回棋桌' : '个人主页';
+        if (profile) {
+            renderProfile();
+            if (moveFocus) document.getElementById('profileName').focus();
+        } else if (player && moveFocus) {
+            canvas.focus();
+        }
+    }
+
+    function enter(identity) {
+        player = identity;
+        loadStats();
+        updateStatsDisplay();
+        renderScreen();
+    }
+    function enterGuest() {
+        try { sessionStorage.setItem(GUEST_KEY, '1'); } catch {}
+        enter({ kind: 'guest', username: '游客' });
+        renderScreen(true);
+    }
+
+    let authChecked = false;
+    guestButton.addEventListener('click', () => {
+        if (!authChecked) return;
+        enterGuest();
+    });
+    logoutButton.addEventListener('click', async () => {
+        if (!player || logoutButton.disabled) return;
+        logoutButton.disabled = true;
+        try {
+            if (player.kind === 'account') {
+                const response = await fetch('/auth/logout', { method: 'POST' });
+                if (!response.ok) throw new Error('账号退出失败');
+            }
+            clearGuest();
+            location.replace('/');
+        } catch {
+            logoutButton.textContent = '退出失败 · 重试';
+            logoutButton.disabled = false;
+        }
+    });
+    window.addEventListener('hashchange', () => renderScreen(true));
+    async function refreshAccount() {
+        guestButton.disabled = true;
+        try {
+            const response = await fetch('/auth/me', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+            if (!response.ok) throw new Error();
+            const { enabled, user } = await response.json();
+            if (user?.id) {
+                clearGuest();
+                enter({ kind: 'account', id: user.id, username: user.username });
+                return;
+            }
+            if (!enabled) {
+                document.getElementById('accountLogin').hidden = true;
+                document.getElementById('accountRegister').hidden = true;
+                entryStatus.textContent = '账号服务尚未启用，可先以游客身份进入。';
+                entryStatus.hidden = false;
+            }
+        } catch {
+            entryStatus.textContent = '暂时无法确认登录状态，也可以先以游客身份进入。';
+            entryStatus.hidden = false;
+        } finally {
+            authChecked = true;
+            guestButton.disabled = false;
+        }
+        let resumeGuest = false;
+        try { resumeGuest = sessionStorage.getItem(GUEST_KEY) === '1'; } catch {}
+        if (resumeGuest) enter({ kind: 'guest', username: '游客' });
+    }
+
     resetGame();
+    renderScreen();
+    refreshAccount();
 })();
 </script>
 </body>

@@ -67,7 +67,7 @@ function createAuth({ origin, authOrigin, clientId, secret, callback }, request 
       json(200, { enabled, user: await verifiedUser(req) });
     } else if (!enabled) {
       json(503, { error: '账号登录暂未配置，仍可游客游玩' });
-    } else if (req.method === 'GET' && url.pathname === '/auth/login') {
+    } else if (req.method === 'GET' && ['/auth/login', '/auth/register'].includes(url.pathname)) {
       const verifier = token(), state = token(), name = PENDING + '-' + state;
       add(pending, state, { verifier, until: Date.now() + 300000 });
       res.setHeader('Set-Cookie', cookie(name, '1', 300));
@@ -76,7 +76,13 @@ function createAuth({ origin, authOrigin, clientId, secret, callback }, request 
         response_type: 'code', client_id: clientId, redirect_uri: callback, state,
         code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url')
       });
-      redirect(target.href);
+      if (url.pathname === '/auth/register') {
+        const registration = new URL('/register', authOrigin);
+        registration.searchParams.set('continue', target.pathname + target.search);
+        redirect(registration.href);
+      } else {
+        redirect(target.href);
+      }
     } else if (req.method === 'GET' && url.pathname === '/auth/callback') {
       const state = url.searchParams.get('state'), code = url.searchParams.get('code');
       const attempt = pending.get(state), name = PENDING + '-' + state;

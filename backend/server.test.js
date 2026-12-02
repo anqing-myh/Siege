@@ -95,3 +95,23 @@ test('SSO exchanges a browser-bound code once, refreshes serially and revokes on
   assert.equal(revoked, true);
   assert.equal((await handle('/auth/me', session)).body.user, null);
 });
+
+test('registration starts a browser-bound authorization flow at the main site', async () => {
+  const origin = 'https://siege.example.test', authOrigin = 'https://www.example.test';
+  const callback = origin + '/auth/callback';
+  const auth = createAuth({ origin, authOrigin, clientId: 'siege', secret: 'mock', callback });
+  const headers = {};
+  await auth.handle({ method: 'GET', headers: {} }, {
+    setHeader: (k, v) => { headers[k] = v; },
+    writeHead: (s, h) => { assert.equal(s, 303); Object.assign(headers, h); },
+    end() {}
+  }, new URL('/auth/register', origin));
+  const registration = new URL(headers.Location);
+  assert.equal(registration.origin + registration.pathname, authOrigin + '/register');
+  const continuation = new URL(registration.searchParams.get('continue'), authOrigin);
+  assert.equal(continuation.pathname, '/authorize');
+  assert.equal(continuation.searchParams.get('redirect_uri'), callback);
+  assert.equal(continuation.searchParams.get('code_challenge_method'), 'S256');
+  assert.match(continuation.searchParams.get('code_challenge'), /^[\w-]{43}$/);
+  assert.ok(headers['Set-Cookie'].startsWith('__Host-siege-login-' + continuation.searchParams.get('state') + '=1;'));
+});
