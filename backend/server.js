@@ -177,7 +177,7 @@ function expireTurn(room, at = performance.now()) {
 }
 function armTurn(room, { newTurn = false, at = performance.now() } = {}) {
   clearTurn(room, at);
-  if (room.end || !ready(room)) return;
+  if (room.end || !ready(room) || room.actions.length === 0) return;
   room.clock.start(sideOf(room, room.board.currentPlayer), { newTurn, at });
   const check = () => {
     if (!expireTurn(room)) room.turnTimer = setTimeout(check, Math.ceil(room.clock.remaining()));
@@ -318,7 +318,6 @@ wss.on('connection', ws => {
             seat(match, other); seat(match, ws);
             match.ranked = true;
             announce(match, 0, 'matched'); announce(match, 1, 'matched');
-            armTurn(match);
             broadcast(match, stateMessage(match));
             return;
           }
@@ -339,7 +338,6 @@ wss.on('connection', ws => {
         seat(target, ws);
         target.ranked = target.players.every(p => !!p.user);
         announce(target, 1, 'joined'); announce(target, 0, 'opponent_joined');
-        armTurn(target);
         broadcast(target, stateMessage(target)); return;
       }
 
@@ -352,7 +350,6 @@ wss.on('connection', ws => {
       if (expireTurn(room, receivedAt)) return;
       if (msg.type === 'swap' && !room.quick && !room.actions.length && !room.preview) {
         room.hostBlue = !room.hostBlue;
-        armTurn(room, { at: receivedAt });
         broadcast(room, stateMessage(room)); return;
       }
       const side = sideOf(room, ws.playerIndex);
