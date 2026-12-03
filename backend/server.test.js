@@ -12,6 +12,36 @@ const http = require('node:http');
 const { E, replay, forfeitedAreas } = require('./matches');
 const { openRecords, eloDelta } = require('./records');
 const { createAuth } = require('./auth');
+const { createRoomClock } = require('./room-clock');
+
+test('room clock spends 30 seconds before charging only the active player’s bank', () => {
+  let time = 0;
+  const clock = createRoomClock(() => time);
+  const full = { stepMs: 30000, bankMs: 180000 };
+  assert.deepEqual(clock.snapshot(), { activeSeat: null, players: [full, full] });
+  clock.start(0);
+  time = 10000;
+  assert.deepEqual(clock.snapshot(), { activeSeat: 0, players: [{ stepMs: 20000, bankMs: 180000 }, full] });
+  time = 30000;
+  assert.deepEqual(clock.snapshot().players[0], { stepMs: 0, bankMs: 180000 });
+  time = 40000;
+  clock.pause();
+  time = 70000;
+  assert.deepEqual(clock.snapshot(), { activeSeat: null, players: [{ stepMs: 0, bankMs: 170000 }, full] });
+  clock.start(0);
+  time = 75000;
+  assert.deepEqual(clock.snapshot().players[0], { stepMs: 0, bankMs: 165000 });
+  clock.start(1, { newTurn: true });
+  time = 115000;
+  assert.deepEqual(clock.snapshot(), { activeSeat: 1, players: [{ stepMs: 30000, bankMs: 165000 }, { stepMs: 0, bankMs: 170000 }] });
+  clock.start(0, { newTurn: true });
+  time += 194999;
+  assert.equal(clock.remaining(), 1);
+  time++;
+  assert.equal(clock.remaining(), 0);
+  clock.pause();
+  assert.deepEqual(clock.snapshot(), { activeSeat: null, players: [{ stepMs: 0, bankMs: 0 }, { stepMs: 30000, bankMs: 170000 }] });
+});
 
 function inbox(ws) {
   const queue = [], waiters = [];
@@ -53,11 +83,15 @@ test('same-origin guest clients create, join and sync a room', { timeout: 10000 
   post(a, { type: 'create' });
   const { roomCode } = await pa('created');
   assert.match(roomCode, /^[A-Z0-9]{5}$/);
-  const { matchId } = await pa('sync');
+  const { matchId, clock: beforeJoin } = await pa('sync');
+  assert.equal(beforeJoin.activeSeat, null);
   post(b, { type: 'join', roomCode });
   await pb('joined');
   await pa('opponent_joined');
-  await pb('sync');
+  const joined = await pb('sync');
+  assert.equal(joined.clock.activeSeat, 0);
+  assert.deepEqual(joined.clock.players[1], { stepMs: 30000, bankMs: 180000 });
+  assert.deepEqual(joined.seats.map(p => p.rating), [null, null]);
   post(b, { type: 'play', matchId, ply: 0, action: 168 }); // wrong turn
   post(a, { type: 'sync', matchId, ply: 0, state: { turnCount: 900, gameOver: true } });
   post(a, { type: 'play', matchId, ply: 0, action: -1 });
@@ -76,6 +110,8 @@ test('same-origin guest clients create, join and sync a room', { timeout: 10000 
     assert.deepEqual(host, guest);
     assert.equal(host.ply, ply + 1);
     assert.equal(host.state.winner, end?.winner ?? null);
+    assert.equal(host.clock.activeSeat, end ? null : st.currentPlayer);
+    assert.ok(host.clock.players.every(p => p.bankMs === 180000));
   }
   const response = await fetch('http://127.0.0.1:' + port + '/auth/records');
   assert.equal(response.status, 401);
@@ -370,18 +406,25 @@ test('authenticated queue, reconnect and resignation settle a single ranked matc
   assert.equal(aa.ranked, true);
   const init = await a.next('sync');
   await b.next('sync');
+  assert.deepEqual(init.seats, [{ username: 'Jade', rating: 1200 }, { username: 'Pine', rating: 1200 }]);
+  assert.equal(init.clock.activeSeat, Number(init.state.hostBlue));
   a.send({ type: 'reset' });
   await a.next('error');
   a.send({ type: 'sync_request' });
   assert.equal((await a.next('sync')).matchId, init.matchId);
   b.ws.terminate();
   await a.next('opponent_disconnected');
-  assert.equal((await a.next('sync')).ready, false);
+  const paused = await a.next('sync');
+  assert.equal(paused.ready, false);
+  assert.equal(paused.clock.activeSeat, null);
   const back = await dial(cookieB);
   back.send({ type: 'resume', roomCode: bb.roomCode });
   await back.next('resumed');
   assert.equal((await back.next('sync')).matchId, init.matchId);
-  assert.equal((await a.next('sync')).ready, true);
+  const resumed = await a.next('sync');
+  assert.equal(resumed.ready, true);
+  assert.equal(resumed.clock.activeSeat, init.clock.activeSeat);
+  assert.ok(resumed.clock.players[init.clock.activeSeat].stepMs <= paused.clock.players[init.clock.activeSeat].stepMs);
   const first = E.newGame();
   const starter = init.state.hostBlue ? back : a;
   starter.send({ type: 'play', matchId: init.matchId, ply: 0, action: E.legalActions(first, 0)[0] });
@@ -390,6 +433,8 @@ test('authenticated queue, reconnect and resignation settle a single ranked matc
   back.send({ type: 'leave' });
   const done = await a.next('sync');
   assert.equal(done.finishReason, 'resign');
+  assert.equal(done.clock.activeSeat, null);
+  assert.deepEqual(done.seats.map(p => p.rating), [1231, 1169]);
   assert.equal(done.state.players[done.state.winner].regionSize, 48);
   assert.equal(done.state.players[1 - done.state.winner].regionSize, 1);
   assert.deepEqual(Object.values(done.ratingChanges).sort((a, b) => a - b), [-31, 31]);

@@ -386,6 +386,18 @@
         .ladder-table td:nth-child(3), .ladder-table tr:nth-child(-n+3) td:first-child { color: var(--gold-light); font-weight: 700; }
         #p2pRoomPanel { overflow-wrap: anywhere; }
         #roomSummary { font-weight: 600; color: var(--gold-light); }
+        [data-online-room] :is(.info-top-row,#bottomBar,.table-note) { display: none !important; }
+        [data-online-room] .info-panel { gap: 12px; }
+        .room-player { min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: #19221c; }
+        .room-player[data-active] { border-color: var(--gold); background: #d6b77d12; }
+        .room-player-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; }
+        .room-player-name { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+        .room-player-rating { color: var(--gold-light); font-size: 12px; white-space: nowrap; }
+        .room-clock { margin: 5px 0 0 18px; color: #fff; font-size: 21px; font-weight: 600; font-variant-numeric: tabular-nums; }
+        .room-clock-bank { color: var(--gold-light); }
+        .room-clock-plus { color: var(--muted); font-size: 14px; }
+        [data-online-room] #p2pRoomPanel { border-top: 0; padding: 0; }
+        [data-online-room] .p2p-row { justify-content: flex-start; }
         #playerProfile { width: 100%; grid-column: 1 / -1; display: grid; gap: 16px; }
         .profile-hero { padding: clamp(18px, 4vw, 32px); display: flex; align-items: center; gap: 16px; }
         .profile-crest {
@@ -420,6 +432,7 @@
         .match-result.win { background: #9dc49422; color: #b7d7a9; }
         .match-result.loss { background: #ed85801a; color: #f0a8a2; }
         @media (min-width: 1000px) {
+            .game-container[data-online-room]:not(:has(#boardRow.in-replay)) .info-panel { grid-row: 3 / 7; }
             .game-container[data-view="online"]:not(:has(#boardRow.in-replay)) .mode-select { grid-column: 1 / -1; width: min(100%,600px); }
             .game-container[data-view="online"]:not(:has(#boardRow.in-replay)) .footer { grid-row: 4; }
             .game-container[data-view="leaderboard"]:not(:has(#boardRow.in-replay)) .footer { grid-row: 3; }
@@ -566,10 +579,13 @@
                 <button class="btn-restart" id="rulesBtn">📖 规则</button>
             </div>
         </div>
+        <div class="room-player" id="roomOpponent" aria-label="对手" hidden>
+            <div class="room-player-meta"><span class="player-badge" aria-hidden="true"></span><strong class="room-player-name"></strong><span class="room-player-rating"></span></div>
+            <div class="room-clock"><span class="room-clock-step" title="本步剩余秒数">30</span><span class="room-clock-plus"> + </span><span class="room-clock-bank" title="本局剩余思考时间">3：00</span></div>
+        </div>
         <div id="p2pRoomPanel" class="p2p-room-panel" style="display:none;">
             <div id="roomSummary"></div>
             <span id="p2pStatus" class="online-note" role="status"></span>
-            <span id="roomClock" class="online-note"></span>
             <div class="p2p-row">
                 <div class="side-box" id="p2pSideBox" style="display:none;">
                     <span class="side-cap red" data-cap="red">红方</span>
@@ -578,6 +594,7 @@
                 </div>
                 <button id="copyRoomCodeBtn" type="button" class="siege-action">复制房间码</button>
                 <button id="leaveRoomBtn" type="button" class="siege-action">返回联机大厅</button>
+                <button id="roomReplayBtn" type="button" class="siege-action" hidden>复盘分析</button>
             </div>
         </div>
         <div class="info-bottom-row">
@@ -585,6 +602,10 @@
             <div class="status-text-wrapper">
                 <span class="status-text" id="statusMessage">等待开始</span>
             </div>
+        </div>
+        <div class="room-player" id="roomSelf" aria-label="己方" hidden>
+            <div class="room-player-meta"><span class="player-badge" aria-hidden="true"></span><strong class="room-player-name"></strong><span class="room-player-rating"></span></div>
+            <div class="room-clock"><span class="room-clock-step" title="本步剩余秒数">30</span><span class="room-clock-plus"> + </span><span class="room-clock-bank" title="本局剩余思考时间">3：00</span></div>
         </div>
     </div>
     <div id="aiControlBar">
@@ -2328,6 +2349,7 @@ self.onmessage = function(e) {
     }
     function updateUI() {
         restartBtn.hidden = game.mode === 'p2p';
+        roomReplayBtn.hidden = game.mode !== 'p2p' || !wsRoomCode || !roomEnded || replay.active;
         renderNNStatus();
         updateDifficultyLock();          // 落子后把难度按钮藏掉（只动 display，不碰进度条）
         renderSideSwitches();            // 先后手开关：跟着难度行一起藏，联机那边跟着房间/落子状态走
@@ -4080,13 +4102,21 @@ self.onmessage = function(e) {
     // ---- WebSocket 联机 ----
     let onlineQueued = false, connectAction = null, roomReady = false, roomRanked = false, roomEnded = false;
     let loadingOnlineReplay = false;
-    let roomQuick = false, opponentName = null, roomDeadline = null, roomFinish = null, reconnectTimer = null;
+    let roomQuick = false, opponentName = null, roomFinish = null, reconnectTimer = null;
+    let roomClock = null, roomClockAt = 0, roomSeats = [], roomHostBlue = false;
     let roomDelta = null;
     const onlineStatus = document.getElementById('onlineStatus');
     const quickMatchBtn = document.getElementById('quickMatchBtn');
     const cancelMatchBtn = document.getElementById('cancelMatchBtn');
     const leaveRoomBtn = document.getElementById('leaveRoomBtn');
     const onlineReplayBtn = document.getElementById('onlineReplayBtn');
+    const roomReplayBtn = document.getElementById('roomReplayBtn');
+    const roomCards = ['roomOpponent', 'roomSelf'].map(id => {
+        const card = document.getElementById(id);
+        const get = suffix => card.querySelector('.room-' + suffix);
+        return { card, name: get('player-name'), rating: get('player-rating'), badge: card.querySelector('.player-badge'),
+            step: get('clock-step'), bank: get('clock-bank'), clock: get('clock') };
+    });
     function onlineNotice(message) {
         (wsRoomCode ? p2pStatus : onlineStatus).textContent = message;
     }
@@ -4105,6 +4135,7 @@ self.onmessage = function(e) {
             && !onlineQueued && !liveOnline()) enterReplay();
     }
     onlineReplayBtn.addEventListener('click', openOnlineReplay);
+    roomReplayBtn.addEventListener('click', openOnlineReplay);
     const activeRoomKey = 'siege.liveRoom';
     function rememberRoom(code) {
         try {
@@ -4264,20 +4295,53 @@ self.onmessage = function(e) {
         clearTimeout(reconnectTimer);
         rememberRoom(null);
         if (replay.active && game.mode === 'p2p') exitReplay();
-        wsRoomCode = roomMatch = opponentName = roomDeadline = roomFinish = roomDelta = null;
+        wsRoomCode = roomMatch = opponentName = roomClock = roomFinish = roomDelta = null;
+        roomSeats = [];
+        roomHostBlue = false;
         wsPlayerIndex = null;
         onlineQueued = roomReady = roomRanked = roomEnded = roomQuick = waitingPlay = hostBlue = false;
         renderQueue();
         renderScreen();
     }
 
-    function renderClock() {
-        const node = document.getElementById('roomClock');
-        if (!roomDeadline || game.gameOver) { node.textContent = ''; return; }
-        const left = Math.max(0, Math.ceil((roomDeadline - Date.now()) / 1000));
-        node.textContent = '本回合剩余 ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+    function renderRoomPlayers() {
+        const inRoom = !!wsRoomCode && game.mode === 'p2p';
+        roomCards.forEach(({ card, name, rating, badge }, index) => {
+            card.hidden = !inRoom;
+            if (!inRoom) return;
+            const seat = index === 1 ? wsPlayerIndex : (wsPlayerIndex === null ? null : 1 - wsPlayerIndex);
+            const playerInfo = roomSeats[seat];
+            const color = seat === null ? null : roomHostBlue ? 1 - seat : seat;
+            name.textContent = playerInfo?.username ?? (index === 1 ? player.username : opponentName ?? '等待对手');
+            rating.textContent = Number.isInteger(playerInfo?.rating) ? playerInfo.rating + ' 分' : playerInfo ? '未评级' : '';
+            badge.hidden = color === null || (index === 0 && !playerInfo);
+            badge.classList.toggle('badge-red', color === 0);
+            badge.classList.toggle('badge-blue', color === 1);
+        });
+        roomReplayBtn.hidden = !inRoom || !roomEnded || replay.active;
+        renderClock();
     }
-    setInterval(renderClock, 1000);
+
+    function renderClock() {
+        if (!wsRoomCode || game.mode !== 'p2p') return;
+        const active = wsConnected && roomReady && !roomEnded ? roomClock?.activeSeat : null;
+        const elapsed = Math.max(0, performance.now() - roomClockAt);
+        roomCards.forEach(({ card, step, bank, clock }, index) => {
+            const seat = index === 1 ? wsPlayerIndex : (wsPlayerIndex === null ? null : 1 - wsPlayerIndex);
+            const snapshot = roomClock?.players[seat];
+            const ticking = Number.isInteger(active) && active === seat;
+            card.toggleAttribute('data-active', ticking);
+            clock.hidden = !snapshot || !roomSeats[seat];
+            if (clock.hidden) return;
+            const used = ticking ? elapsed : 0;
+            const stepSeconds = Math.ceil(Math.max(0, snapshot.stepMs - used) / 1000);
+            const bankSeconds = Math.ceil(Math.max(0, snapshot.bankMs - Math.max(0, used - snapshot.stepMs)) / 1000);
+            const bankText = Math.floor(bankSeconds / 60) + '：' + String(bankSeconds % 60).padStart(2, '0');
+            if (step.textContent !== String(stepSeconds)) step.textContent = stepSeconds;
+            if (bank.textContent !== bankText) bank.textContent = bankText;
+        });
+    }
+    setInterval(renderClock, 200);
 
     function handleWSMessage(msg) {
         if (['created', 'joined', 'matched', 'resumed', 'opponent_joined'].includes(msg.type)) {
@@ -4314,7 +4378,10 @@ self.onmessage = function(e) {
             roomReady = msg.ready;
             roomRanked = msg.ranked;
             roomEnded = !!msg.state.gameOver;
-            roomDeadline = msg.deadline;
+            roomClock = msg.clock ?? null;
+            roomClockAt = performance.now();
+            roomSeats = msg.seats ?? [];
+            roomHostBlue = !!msg.state.hostBlue;
             roomFinish = msg.finishReason ?? null;
             roomDelta = msg.ratingChanges?.[msg.state.hostBlue ? 1 - wsPlayerIndex : wsPlayerIndex] ?? null;
             applyNetworkState(msg.state);
@@ -4324,7 +4391,7 @@ self.onmessage = function(e) {
                 : opponentName ? '对手断线，等待重连…' : '等待好友加入…';
             onlineNotice(summary);
             leaveRoomBtn.textContent = liveRanked() ? '认输并退出' : '返回联机大厅';
-            renderClock();
+            renderRoomPlayers();
         } else if (msg.type === 'room_closed') {
             const result = roomMatch && game.gameOver ? statusMessage.textContent + ' · ' : '';
             clearOnlineRoom();
@@ -4880,6 +4947,7 @@ self.onmessage = function(e) {
         const onlineReplay = replay.active && game.mode === 'p2p' && !wsRoomCode;
         const online = !!player && game.mode === 'p2p' && !wsRoomCode && !onlineReplay && !profile && !leaderboard;
         app.toggleAttribute('data-online-replay', onlineReplay);
+        app.toggleAttribute('data-online-room', !!wsRoomCode && game.mode === 'p2p');
         app.dataset.view = leaderboard ? 'leaderboard' : player ? (profile ? 'profile' : online ? 'online' : 'game') : 'lobby';
         document.title = leaderboard ? '天梯排行榜 · 围城' : profile ? '个人主页 · 围城' : online ? '联机大厅 · 围城' : '围城 · SIEGE';
         document.getElementById('entryPanel').hidden = !!player || leaderboard;
@@ -4888,6 +4956,7 @@ self.onmessage = function(e) {
         document.getElementById('onlineLobby').hidden = !online;
         document.getElementById('ladderPage').hidden = !leaderboard;
         p2pRoomPanel.style.display = game.mode === 'p2p' && wsRoomCode ? 'grid' : 'none';
+        renderRoomPlayers();
         document.getElementById('quickHint').textContent = player?.kind === 'guest'
             ? '登录玄天账号后可快速匹配；游客可创建或加入好友房间。' : '自动匹配在线的玄天玩家，结果计入天梯。';
         renderQueue();

@@ -8,6 +8,8 @@ const HOST = process.env.HOST || '127.0.0.1';
 const origin = new URL(process.env.PUBLIC_ORIGIN || 'http://127.0.0.1:' + PORT).origin;
 const { E, replay, forfeitedAreas, view, readPreview } = require('./matches');
 const { openRecords, INITIAL_RATING } = require('./records');
+const { performance } = require('node:perf_hooks');
+const { createRoomClock } = require('./room-clock');
 const clientId = process.env.XUANTIAN_CLIENT_ID || 'siege';
 const authOrigin = process.env.XUANTIAN_AUTH_ORIGIN || 'https://www.xuantiangame.com';
 const secret = process.env.XUANTIAN_CLIENT_SECRET;
@@ -116,7 +118,6 @@ const rooms = new Map();
 const seated = new Map();
 const queue = new Map();
 const CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const TURN_MS = 180000;
 const RECONNECT_MS = 30000;
 
 function generateRoomCode() {
@@ -138,13 +139,14 @@ function sideOf(room, seat) { return room.hostBlue ? 1 - seat : seat; }
 function ready(room) { return room.players.length === 2 && room.players.every(p => p.ws?.readyState === 1); }
 function stateMessage(room) {
   return { type: 'sync', matchId: room.id, ply: room.actions.length, ready: ready(room),
-    deadline: room.deadline, ranked: room.ranked, finishReason: room.finishReason,
+    clock: room.clock.snapshot(), ranked: room.ranked, finishReason: room.finishReason,
+    seats: room.players.map(p => ({ username: p.user?.username ?? '游客', rating: p.rating })),
     ratingChanges: room.ratingChanges,
     state: view(room.board, room.hostBlue, room.end, room.preview) };
 }
 function createRoom(quick = false) {
   const room = { code: generateRoomCode(), id: randomUUID(), quick, ranked: false, hostBlue: quick && !!randomInt(2),
-    players: [], board: E.newGame(), actions: [], end: null, preview: null, deadline: null };
+    players: [], board: E.newGame(), actions: [], end: null, preview: null, clock: createRoomClock() };
   rooms.set(room.code, room);
   return room;
 }
@@ -155,7 +157,7 @@ function attach(room, p, ws) {
   if (p.user) seated.set(p.user.id, room);
 }
 function seat(room, ws) {
-  const p = { user: ws.user };
+  const p = { user: ws.user, rating: ws.user ? records.rating(ws.user.id) : null };
   room.players.push(p);
   attach(room, p, ws);
 }
@@ -164,15 +166,23 @@ function announce(room, index, type) {
   send(room.players[index].ws, { type, roomCode: room.code, playerIndex: index, quick: room.quick,
     ranked: room.ranked, opponentName: opponent ? opponent.user?.username || '游客' : null });
 }
-function clearTurn(room) {
+function clearTurn(room, at) {
   clearTimeout(room.turnTimer);
-  room.deadline = null;
+  room.clock.pause(at);
 }
-function armTurn(room, ms = TURN_MS) {
-  clearTurn(room);
-  if (!room.ranked || room.end || !ready(room)) return;
-  room.deadline = Date.now() + ms;
-  room.turnTimer = setTimeout(() => settle(room, { winner: 1 - room.board.currentPlayer }, 'timeout'), ms);
+function expireTurn(room, at = performance.now()) {
+  if (room.end || room.clock.remaining(at) !== 0) return false;
+  settle(room, { winner: 1 - room.board.currentPlayer }, 'timeout');
+  return true;
+}
+function armTurn(room, { newTurn = false, at = performance.now() } = {}) {
+  clearTurn(room, at);
+  if (room.end || !ready(room)) return;
+  room.clock.start(sideOf(room, room.board.currentPlayer), { newTurn, at });
+  const check = () => {
+    if (!expireTurn(room)) room.turnTimer = setTimeout(check, Math.ceil(room.clock.remaining()));
+  };
+  room.turnTimer = setTimeout(check, Math.ceil(room.clock.remaining()));
 }
 function settle(room, end, reason = null, tell = true) {
   if (room.end) return;
@@ -184,12 +194,15 @@ function settle(room, end, reason = null, tell = true) {
   room.preview = null;
   clearTurn(room);
   const players = room.players.map((p, index) => ({ userId: p.user?.id, username: p.user?.username, side: sideOf(room, index) }));
-  if (!reason || room.ranked) {
+  if (!reason || reason === 'timeout' || room.ranked) {
     try {
       const before = room.ranked ? players.map(p => records.rating(p.userId)) : [];
       if (saveRecord({ id: room.id, mode: 'p2p', end, actions: room.actions, players,
         verification: 'server', ranked: room.ranked, finishReason: reason }) && room.ranked) {
-        room.ratingChanges = Object.fromEntries(players.map((p, i) => [p.side, records.rating(p.userId) - before[i]]));
+        room.ratingChanges = Object.fromEntries(players.map((p, i) => {
+          room.players[i].rating = records.rating(p.userId);
+          return [p.side, room.players[i].rating - before[i]];
+        }));
       }
     } catch (e) {
       console.error('Saving Siege room result:', e.message);
@@ -223,6 +236,7 @@ function leaveRoom(ws, disconnected = false) {
   if (!room || room.players[ws.playerIndex]?.ws !== ws) return;
   const index = ws.playerIndex;
   const p = room.players[index];
+  expireTurn(room);
   if (room.ranked && !room.end) {
     if (disconnected) {
       if (p.hadReconnectGrace && room.players[1 - index].ws?.readyState === 1) {
@@ -235,7 +249,6 @@ function leaveRoom(ws, disconnected = false) {
       room.preview = null;
       ws.currentRoom = null;
       ws.playerIndex = null;
-      if (room.deadline !== null) room.remaining = Math.max(0, room.deadline - Date.now());
       clearTurn(room);
       const reconnectDeadline = Date.now() + RECONNECT_MS;
       p.disconnectTimer = setTimeout(() => {
@@ -278,7 +291,7 @@ wss.on('connection', ws => {
             clearTimeout(p.disconnectTimer);
             attach(reserved, p, ws);
             announce(reserved, index, 'resumed');
-            if (ready(reserved)) armTurn(reserved, reserved.remaining ?? TURN_MS);
+            if (ready(reserved)) armTurn(reserved);
             broadcast(reserved, stateMessage(reserved));
             return;
           }
@@ -335,11 +348,11 @@ wss.on('connection', ws => {
       if (msg.type === 'sync_request') { send(ws, stateMessage(room)); return; }
       if (msg.type === 'reset' || msg.type === 'reset_request') { error('联机房间不支持重开棋局。'); return; }
       if (msg.matchId !== room.id || msg.ply !== room.actions.length || room.end || !ready(room)) return;
-      if (room.deadline && Date.now() >= room.deadline) {
-        settle(room, { winner: 1 - room.board.currentPlayer }, 'timeout'); return;
-      }
+      const receivedAt = performance.now();
+      if (expireTurn(room, receivedAt)) return;
       if (msg.type === 'swap' && !room.quick && !room.actions.length && !room.preview) {
         room.hostBlue = !room.hostBlue;
+        armTurn(room, { at: receivedAt });
         broadcast(room, stateMessage(room)); return;
       }
       const side = sideOf(room, ws.playerIndex);
@@ -358,6 +371,7 @@ wss.on('connection', ws => {
           error('着法无效，已恢复服务器棋局'); return;
         }
         const count = room.board.turnCount;
+        clearTurn(room, receivedAt);
         E.applyAction(room.board, side, msg.action);
         room.actions.push(msg.action);
         room.preview = null;
@@ -367,7 +381,7 @@ wss.on('connection', ws => {
           room.board.turnCount = count;
           settle(room, end);
         } else {
-          armTurn(room);
+          armTurn(room, { newTurn: true });
           broadcast(room, stateMessage(room));
         }
       }
