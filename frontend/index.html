@@ -241,6 +241,10 @@
         .guide-details p { margin: 7px 0; line-height: 1.9; }
         .site-footer { margin-top: 14px; color: #818e82; font-size: 10px; letter-spacing: .04em; }
         .site-footer span { margin: 0 7px; color: #647064; }
+        .site-filings { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 16px; margin-top: 8px; }
+        .site-filings a { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 11px; text-decoration: none; }
+        .site-filings a:hover, .site-filings a:focus-visible { color: var(--gold-light); text-decoration: underline; }
+        .site-filings img { width: 18px; height: auto; }
         .modal-overlay { position: fixed; inset: 0; z-index: 999; display: flex; align-items: center; justify-content: center; padding: 20px; background: #080d0bd6; backdrop-filter: blur(10px); }
         .modal-box { display: flex; flex-direction: column; width: 100%; max-width: 460px; max-height: 82vh; max-height: 82svh; padding: 26px; border: 1px solid #d6b77d45; border-radius: 20px; background: #202822; color: #d6ddd1; box-shadow: 0 24px 80px #0008; text-align: left; }
         .modal-box h3 { margin: 0 0 16px; color: var(--gold-light); font-size: 20px; font-weight: 600; }
@@ -369,7 +373,7 @@
         .online-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,240px),1fr)); gap: 14px; }
         .online-options .profile-section { display: grid; align-content: start; gap: 12px; }
         .online-note { color: var(--gold-light); font-size: 13px; margin: 0; min-height: 1.5em; }
-        .online-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+        .online-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
         .online-tools button:disabled { opacity: .55; cursor: not-allowed; }
         .game-container[data-view="game"][data-online-replay] :is(.info-panel,#bottomBar,.table-note) { display: none; }
         .room-join { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -425,6 +429,8 @@
             .game-container:is([data-view="lobby"], [data-view="profile"]):not(:has(#boardRow.in-replay)) .footer { grid-row: 3; }
         }
         @media (max-width: 599px) {
+            .online-tools { justify-content: flex-start; }
+            .online-tools .siege-action { padding-inline: 9px; font-size: 12px; }
             .lobby-card { padding: 18px; }
             .header-actions .identity-label { flex-basis: 100%; text-align: right; font-size: 12px; }
             .header-actions { gap: 5px; }
@@ -451,6 +457,7 @@
         </div>
         <nav class="header-actions" id="playerNav" aria-label="围城账号" hidden>
             <span class="identity-label" id="accountLabel"></span>
+            <a class="siege-action" href="https://www.xuantiangame.com/" target="_blank" rel="noopener noreferrer">更多游戏</a>
             <a class="siege-action" id="profileLink" href="#profile" hidden>个人主页</a>
             <button type="button" class="siege-action" id="accountLogout">退出</button>
         </nav>
@@ -463,7 +470,11 @@
     <section id="onlineLobby" aria-labelledby="onlineTitle" hidden>
         <header class="profile-hero online-hero">
             <div class="profile-heading"><div class="eyebrow">围城 · 联机对战</div><h2 id="onlineTitle" tabindex="-1">联机大厅</h2><p>快速寻找对手，或与好友约一局。</p></div>
-            <a class="siege-action" href="#leaderboard">天梯排行榜</a>
+            <div class="online-tools" role="group" aria-label="联机工具">
+                <button type="button" class="siege-action" id="onlineReplayBtn">复盘分析</button>
+                <button type="button" class="siege-action" id="onlineAboutBtn">作者日志</button>
+                <a class="siege-action" href="#leaderboard">天梯排行榜</a>
+            </div>
         </header>
         <div class="online-options">
             <section class="profile-section"><h3>快速匹配</h3><p id="quickHint">自动匹配在线的玄天玩家，结果计入天梯。</p>
@@ -477,10 +488,6 @@
                 <form id="joinRoomForm" class="room-join"><input type="text" id="roomCodeInput" placeholder="房间码" maxlength="5" aria-label="房间码" autocomplete="off" spellcheck="false">
                     <button id="joinRoomBtn" class="siege-action">加入房间</button></form>
             </section>
-        </div>
-        <div class="online-tools" aria-label="联机工具">
-            <button type="button" class="siege-action" id="onlineReplayBtn">复盘分析</button>
-            <button type="button" class="siege-action" id="onlineAboutBtn">关于作者</button>
         </div>
         <p id="onlineStatus" class="online-note" role="status"></p>
     </section>
@@ -598,12 +605,12 @@
     <div id="bottomBar">
         <div id="statsText">战绩：您 0 胜 - 对方 0 胜</div>
         <button id="analyzeBtn" class="rp-btn">🔍 复盘分析</button>
-        <button id="aboutBtn">关于作者</button>
+        <button id="aboutBtn">作者日志</button>
     </div>
 
     <div id="aboutOverlay" class="modal-overlay" style="display:none;">
         <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
-            <h3 id="aboutTitle">关于作者</h3>
+            <h3 id="aboutTitle">作者日志</h3>
             <div class="modal-body">
                 <p>作者:玄灵</p>
                 <p>来自浙江大学，是一名AI专业大一学生</p>
@@ -692,6 +699,10 @@
             使用「模拟着法」，可从任一局面继续推演。</p>
         </details>
         <div class="site-footer">SIEGE <span>/</span> Version 4.0.0 · 更新于 2026-12-2 <span>/</span> 玄灵 · 感谢游玩</div>
+        <div class="site-filings">
+            <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备2026080947号-1</a>
+            <a href="https://beian.mps.gov.cn/#/query/webSearch" target="_blank" rel="noopener noreferrer"><img src="/police-filing.png" width="18" alt="">京公网安备11010802051459号</a>
+        </div>
     </footer>
 </main>
 <script>
